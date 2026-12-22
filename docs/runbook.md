@@ -560,7 +560,7 @@ A failed run publishes nothing. The `import/export` branch keeps the last good r
 | `The division lists the source's graph as unavailable` (or `invalid`) | Ask the division's stewards to put it right. What is already published stays. |
 | `… would reach readers the source did not agree to` | Make the group repository no more visible than the division, or get the system owner's agreement and export with `--readers-approved <reference>`. |
 | `The source id … names the source repository …` | That is another system. Set up a new group for it. |
-| `… has commits the export did not make` | Merge or close that work, or run `export --replace <head commit>` to replace it. |
+| `… has commits the export did not make` | Merge or close that work, or run `export --replace <head commit>`. That starts again from the default branch and drops every decision in the open pull request, so write those down first. |
 
 ### Publishing the graph
 

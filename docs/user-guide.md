@@ -385,9 +385,16 @@ If nothing changed for your system, it says so and opens no pull request. If the
 | Leave out a misleading file | `node scripts/division-export.mjs exclude --path <path> --reason "<why>"` |
 | Use that file again | `node scripts/division-export.mjs include --path <path>` |
 
-Each command opens an Export pull request, and later exports remember it.
+Each command opens an Export pull request, or updates the one that is open. Later exports remember the decision.
 
-**Make one decision at a time.** Merge its pull request, update your clone, and only then make the next. A second decision, or a new export, made before the merge replaces the first one in the open pull request.
+**You can make several decisions before you merge.** Each one joins the decisions already in the open pull request. A new `export` keeps them too. The command stops and changes nothing if a decision contradicts one that is under review.
+
+To drop a decision before it merges:
+
+- For a file you left out, run `include`.
+- For a correction or a confirmation, close the pull request. Then give the decisions you still want again.
+
+If the command stops because someone else pushed to the pull request, it offers `--replace <head commit>`. That starts again from the default branch and **drops every decision in the open pull request**. Write them down first.
 
 When a fact is wrong, tell the system's owners too, because the mistake is in their knowledge graph.
 
