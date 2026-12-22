@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knowledge Harvester</title>
+<meta name="description" content="Knowledge Harvester moves what a wiki or a code repository knows into a Git repository of its own, with an agreed vocabulary, an optional knowledge graph and a reviewed pull request for every phase.">
+<style>
+  :root {
+    --bg: #fbfaf7;
+    --surface: #ffffff;
+    --ink: #1c1d1f;
+    --muted: #5b5f66;
+    --line: #e3e0d8;
+    --accent: #1f5f8b;
+    --accent-ink: #ffffff;
+    --accent-soft: #e6eff5;
+    --code-bg: #f2f0ea;
+    --warm: #8a5a1e;
+    --warm-soft: #f6ecdd;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141518;
+      --surface: #1b1d21;
+      --ink: #e9e7e2;
+      --muted: #a2a6ad;
+      --line: #2e3137;
+      --accent: #7fb6dd;
+      --accent-ink: #0f1a22;
+      --accent-soft: #1c2a35;
+      --code-bg: #202328;
+      --warm: #e0b277;
+      --warm-soft: #2b241b;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 17px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+  }
+  a { color: var(--accent); text-underline-offset: 0.18em; }
+  a:hover { text-decoration-thickness: 2px; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 24px; }
+
+  header.top { border-bottom: 1px solid var(--line); }
+  header.top .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; }
+  .brand { font-weight: 650; letter-spacing: -0.01em; color: var(--ink); text-decoration: none; }
+  nav.links { display: flex; gap: 22px; font-size: 15px; }
+  nav.links a { color: var(--muted); text-decoration: none; }
+  nav.links a:hover { color: var(--ink); }
+
+  .hero { padding: 88px 0 64px; }
+  .eyebrow { font-size: 13px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 18px; }
+  h1 {
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    font-weight: 600; font-size: clamp(38px, 6vw, 60px); line-height: 1.08;
+    letter-spacing: -0.02em; margin: 0 0 22px; max-width: 16ch;
+  }
+  .lede { font-size: 20px; color: var(--muted); max-width: 60ch; margin: 0 0 34px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn {
+    display: inline-block; padding: 11px 18px; border-radius: 8px; font-weight: 600; font-size: 15px;
+    text-decoration: none; border: 1px solid var(--line); color: var(--ink); background: var(--surface);
+  }
+  .terms { font-size: 15px; color: var(--muted); max-width: 60ch; margin: 18px 0 0; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+
+  section { padding: 56px 0; border-top: 1px solid var(--line); }
+  h2 {
+    font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    font-weight: 600; font-size: 32px; letter-spacing: -0.01em; line-height: 1.2; margin: 0 0 14px;
+  }
+  h3 { font-size: 17px; margin: 0 0 6px; }
+  .intro { color: var(--muted); max-width: 64ch; margin: 0 0 32px; }
+  p { margin: 0 0 14px; }
+
+  .problem { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; align-items: start; }
+  .callout {
+    background: var(--warm-soft); border-left: 3px solid var(--warm); padding: 18px 20px; border-radius: 0 8px 8px 0;
+  }
+  .callout p:last-child { margin: 0; }
+
+  figure.flow { margin: 0; }
+  figure.flow svg { width: 100%; height: auto; display: block; }
+  figure.flow figcaption { font-size: 14px; color: var(--muted); margin-top: 12px; }
+  .flow .box { fill: var(--surface); stroke: var(--line); stroke-width: 1.5; }
+  .flow .box.key { fill: var(--accent-soft); stroke: var(--accent); }
+  .flow .t { fill: var(--ink); font: 600 14px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  .flow .s { fill: var(--muted); font: 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  .flow .arrow { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+  .flow .head { fill: var(--muted); }
+  .flow .gate { fill: var(--warm); font: 600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; letter-spacing: 0.03em; }
+
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 22px 22px 18px; }
+  .card p { color: var(--muted); font-size: 15.5px; margin: 0; }
+  .card .tag { display: inline-block; font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; margin-top: 12px; }
+
+  ol.rules { list-style: none; padding: 0; margin: 0; counter-reset: r; display: grid; gap: 18px; }
+  ol.rules li { counter-increment: r; display: grid; grid-template-columns: 40px 1fr; gap: 6px 14px; }
+  ol.rules li::before {
+    content: counter(r); grid-row: span 2; width: 30px; height: 30px; border-radius: 50%;
+    display: grid; place-items: center; font-weight: 650; font-size: 14px;
+    background: var(--accent-soft); color: var(--accent);
+  }
+  ol.rules li p { margin: 0; color: var(--muted); }
+
+  pre {
+    background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px;
+    padding: 16px 18px; overflow-x: auto; font-size: 14px; line-height: 1.55; margin: 0 0 18px;
+  }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+  p code, li code, td code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  .steps { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+  .steps h3 { margin-bottom: 10px; }
+  pre.wrap-line { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .steps p + h3 { margin-top: 26px; }
+  .note { font-size: 15px; color: var(--muted); }
+
+  table.say { width: 100%; border-collapse: collapse; font-size: 15.5px; }
+  table.say th, table.say td { text-align: left; vertical-align: top; padding: 14px 12px 14px 0; border-bottom: 1px solid var(--line); }
+  table.say th { font-weight: 600; width: 38%; }
+  table.say td { color: var(--muted); }
+
+  footer { border-top: 1px solid var(--line); padding: 36px 0 56px; font-size: 14px; color: var(--muted); }
+  footer p { max-width: 72ch; }
+  .wrap.hero { padding-left: 24px; padding-right: 24px; }
+  .steps > div, .problem > div, .grid > div { min-width: 0; }
+  .family { font-size: 14px; color: var(--muted); }
+  .family a { white-space: nowrap; }
+
+  @media (max-width: 760px) {
+    nav.links { display: none; }
+    .hero { padding: 56px 0 44px; }
+    .problem, .steps, .grid { grid-template-columns: 1fr; }
+    section { padding: 44px 0; }
+  }
+</style>
+
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#">Knowledge Harvester</a>
+    <nav class="links" aria-label="Sections">
+      <a href="#how">How it works</a>
+      <a href="#roles">Roles</a>
+      <a href="#start">Get started</a>
+      <a href="https://github.com/jamiemitchellconsultants/knowledge-harvester">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <p class="eyebrow">Import tooling and agent skills</p>
+    <h1>Move what a wiki or a codebase knows into Git, with review</h1>
+    <p class="lede">Much of what an organisation knows about its systems sits in Confluence pages and in code. Knowledge Harvester exports one group of pages, or short cited facts about a code repository, into a repository of its own. From those it helps a team agree a vocabulary and, if they want one, a knowledge graph that cites its sources. Every phase is its own reviewed pull request.</p>
+    <div class="actions">
+      <a class="btn primary" href="#start">Get started</a>
+      <a class="btn" href="https://github.com/jamiemitchellconsultants/knowledge-harvester#readme">Read the README</a>
+    </div>
+    <p class="terms">Free for noncommercial use. A company needs a <a href="https://pencilsdown.consulting">commercial license</a>, even for its internal use.</p>
+  </div>
+
+  <section>
+    <div class="wrap problem">
+      <div>
+        <h2>The problem</h2>
+        <p>Years of decisions, definitions and system descriptions sit in wiki pages and old repositories. They are hard to search, easy to contradict, and invisible to the coding agents that now write much of the code.</p>
+        <p>Copying the pages into a repository is not enough. Without a vocabulary, the words still disagree, and without evidence, nobody can tell which statements an extraction made up.</p>
+      </div>
+      <div class="callout">
+        <p><strong>The approach.</strong> Export the pages, or facts about the code, with a manifest that accounts for every item. Then let an agent propose the vocabulary and the graph’s claims, with the owning team deciding. Every claim cites the exported lines it came from. A required gate checks each phase, and the team approves it.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap">
+      <h2>How it works</h2>
+      <p class="intro">A group is one set of knowledge about one system or subject. An operator sets up an empty repository for it, which is called bootstrapping. The owner team then runs up to four phases there. Each ends in a pull request that needs the <code>import-gate</code> check and the team’s approval.</p>
+      <figure class="flow">
+        <svg viewBox="0 0 940 230" role="img" aria-labelledby="flow-title flow-desc">
+          <title id="flow-title">Import phases</title>
+          <desc id="flow-desc">The operator’s set-up, called bootstrap, installs the tooling into an empty group repository. The owner team then runs Export, Vocabulary, the optional Graph phase and Join, each as a gated pull request. The group repository then stays living and is maintained by pull request.</desc>
+          <defs>
+            <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path class="head" d="M0,0 L10,5 L0,10 z"/>
+            </marker>
+          </defs>
+          <rect class="box" x="10" y="60" width="150" height="100" rx="8"/>
+          <text class="t" x="24" y="88">Bootstrap</text>
+          <text class="s" x="24" y="110">config, tooling,</text>
+          <text class="s" x="24" y="127">issues, settings</text>
+
+          <rect class="box key" x="200" y="60" width="150" height="100" rx="8"/>
+          <text class="t" x="214" y="88">1 · Export</text>
+          <text class="s" x="214" y="110">pages or facts, with</text>
+          <text class="s" x="214" y="127">a manifest</text>
+
+          <rect class="box key" x="390" y="60" width="150" height="100" rx="8"/>
+          <text class="t" x="404" y="88">2 · Vocabulary</text>
+          <text class="s" x="404" y="110">ontology.ttl and</text>
+          <text class="s" x="404" y="127">ontology.md</text>
+
+          <rect class="box key" x="580" y="60" width="150" height="100" rx="8"/>
+          <text class="t" x="594" y="88">3 · Graph</text>
+          <text class="s" x="594" y="110">claims that cite</text>
+          <text class="s" x="594" y="127">their evidence</text>
+          <text class="gate" x="594" y="148">OPTIONAL</text>
+
+          <rect class="box key" x="770" y="60" width="160" height="100" rx="8"/>
+          <text class="t" x="784" y="88">4 · Join</text>
+          <text class="s" x="784" y="110">to division-ontology</text>
+          <text class="s" x="784" y="127">instances</text>
+
+          <path class="arrow" d="M160,110 L200,110" marker-end="url(#ah)"/>
+          <path class="arrow" d="M350,110 L390,110" marker-end="url(#ah)"/>
+          <path class="arrow" d="M540,110 L580,110" marker-end="url(#ah)"/>
+          <path class="arrow" d="M730,110 L770,110" marker-end="url(#ah)"/>
+          <text class="gate" x="200" y="196">EACH PHASE: IMPORT-GATE CHECK + OWNER TEAM APPROVAL</text>
+        </svg>
+        <figcaption>Afterwards, readers trace any file, fact, term or claim back to its source with <code>node scripts/import-handoff.mjs</code>. The group repository never needs access to this tool’s own repository. Graph and Join also need a division: a repository, made from the public <a href="https://github.com/jamiemitchellconsultants/division-ontology">division-ontology</a> template, that collects several vocabularies. Join has not yet passed live acceptance.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>Rules the tooling enforces</h2>
+      <ol class="rules">
+        <li><h3>Every selected item is accounted for</h3><p>The export manifest lists every page or file in the selection, with what happened to it. For Confluence, the gate fails if the page count differs from the expected count and nobody has explained why.</p></li>
+        <li><h3>The selection is fixed once exported</h3><p>After a Confluence export merges, the gate fails any change to which pages make up the group. A page found later can still be added under the same selection, without reviewing the rest again.</p></li>
+        <li><h3>Claims carry evidence</h3><p>Every claim in the knowledge graph cites the exported lines it came from. A fact about a code repository cites its path, commit and lines. The ontology kit checks the vocabulary.</p></li>
+        <li><h3>Nobody approves their own phase</h3><p>Whoever opens a phase pull request cannot approve it, so an owner team needs at least two members.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="roles">
+    <div class="wrap">
+      <h2>Who does what</h2>
+      <p class="intro">Roles are defined by the access each needs. One person can hold both.</p>
+      <div class="grid">
+        <div class="card">
+          <h3>Operator</h3>
+          <p>Runs the <code>confluence-import</code> skill from a clone of this tool to set up a group repository, and later to upgrade it, add phases or add a source.</p>
+          <span class="tag">Node.js 24 · gh</span>
+        </div>
+        <div class="card">
+          <h3>Owner team</h3>
+          <p>Runs the phases in the group repository with an AI agent that reads the installed skills, decides what is accepted and approves each phase.</p>
+          <span class="tag">Copilot, Claude Code or another agent</span>
+        </div>
+        <div class="card">
+          <h3>Three install scopes</h3>
+          <p><code>first-slice</code> gives Export. <code>first-release</code> adds Vocabulary, and <code>full</code> adds Graph and Join. You can widen the scope later.</p>
+          <span class="tag">Chosen at bootstrap</span>
+        </div>
+        <div class="card">
+          <h3>Local trial mode</h3>
+          <p>Export and Vocabulary can run with no GitHub set-up, for example on a Git repository on your own machine. The result is for inspection only.</p>
+          <span class="tag">No credentials needed</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="start">
+    <div class="wrap">
+      <h2>Get started</h2>
+      <div class="steps">
+        <div>
+          <h3>Before you run anything</h3>
+          <p>You need Node.js 24, Git, the GitHub CLI and an AI agent. Four things are settled outside the tool: what the group covers and its owner team, a recorded approval to copy the content, access to the source, and an empty GitHub repository.</p>
+          <h3>Who may use it</h3>
+          <p>Any noncommercial use is free, under the PolyForm Noncommercial License 1.0.0. A company needs a commercial license from Pencils Down Consulting, even for its internal use. Ask at <a href="https://pencilsdown.consulting">pencilsdown.consulting</a>.</p>
+        </div>
+        <div>
+          <h3>Clone, set up and import</h3>
+          <p>Clone the repository and open it in your agent:</p>
+<pre class="wrap-line"><code>git clone https://github.com/jamiemitchellconsultants/knowledge-harvester.git</code></pre>
+          <p>Then ask: “Run the <code>confluence-import</code> skill.” It has this name whatever you export from. It asks for the group’s details and sets up the empty repository. The <a href="https://github.com/jamiemitchellconsultants/knowledge-harvester/blob/main/docs/runbook.md">runbook</a> gives the same steps by hand.</p>
+          <p class="note">The owner team then follows the <a href="https://github.com/jamiemitchellconsultants/knowledge-harvester/blob/main/docs/user-guide.md">user guide</a>, one phase at a time.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p class="family">Part of the Pencils Down toolset: <a href="https://jamiemitchellconsultants.github.io/pencils-down/">Pencils Down</a> · <a href="https://jamiemitchellconsultants.github.io/ontology-kit/">Ontology kit</a> · <a href="https://jamiemitchellconsultants.github.io/Narrative/">Project Narrative</a> · <a href="https://jamiemitchellconsultants.github.io/division-ontology/">Division ontology</a> · <a href="https://jamiemitchellconsultants.github.io/architecture-catalog-template/">Architecture catalog</a> · <strong>Knowledge Harvester</strong></p>
+    <p>Relies on the <a href="https://github.com/jamiemitchellconsultants/ontology-kit">ontology kit</a> for vocabulary and graph checks and on <a href="https://github.com/jamiemitchellconsultants/division-ontology">division ontology</a> for the catalog. · <a href="https://github.com/jamiemitchellconsultants/knowledge-harvester">GitHub repository</a></p>
+  </div>
+</footer>
+
+</body>
+</html>

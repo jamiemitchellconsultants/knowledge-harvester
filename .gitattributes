@@ -1,0 +1,3 @@
+# Every file is checked out with LF. Install records a hash of each file it copies, so with the CRLF
+# that Git for Windows would write, a later upgrade would report every file as edited.
+* text=auto eol=lf

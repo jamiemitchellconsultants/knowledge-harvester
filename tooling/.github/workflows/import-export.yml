@@ -1,0 +1,60 @@
+# Exports the frozen Confluence selection and publishes a completed result to import/export.
+# Installed by the confluence-import bootstrap; owned by the tooling (see import/tooling.json).
+name: import-export
+
+on:
+  workflow_dispatch:
+    inputs:
+      replace-revision:
+        description: "Head commit of the open Export pull request to replace; leave empty when none is open"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: import-export
+  cancel-in-progress: false
+
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.config.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read runner from confluence-import.json
+        id: config
+        run: echo "runner=$(node -e 'const c=require("./confluence-import.json");process.stdout.write((c.confluence&&c.confluence.runner)||"ubuntu-latest")')" >> "$GITHUB_OUTPUT"
+
+  export:
+    needs: config
+    runs-on: ${{ needs.config.outputs.runner }}
+    timeout-minutes: 360
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Export from Confluence
+        run: node scripts/confluence-export.mjs
+        env:
+          CONFLUENCE_TOKEN: ${{ secrets.CONFLUENCE_TOKEN }}
+          CONFLUENCE_EMAIL: ${{ secrets.CONFLUENCE_EMAIL }}
+      - name: Publish to import/export
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          node scripts/import/publish-export.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPLACE_REVISION: ${{ inputs.replace-revision }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

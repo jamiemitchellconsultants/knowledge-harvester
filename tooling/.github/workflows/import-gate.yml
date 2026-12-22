@@ -1,0 +1,67 @@
+# The import gate: a required check that enforces phase order and each phase's checks.
+# It runs from the base commit, so a pull request cannot rewrite its own gate (ADR 0003).
+# The export workflow also starts it by workflow_dispatch after stacking a replacement on an open Export
+# pull request, because a push made with the workflow token starts no checks (ADR 0002, B48).
+name: import-gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "Number of the pull request whose head is this branch's head"
+        required: true
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  import-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_FROM_EVENT: ${{ github.event.pull_request.number }}
+          PR_FROM_INPUT: ${{ inputs.pr }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pr="${PR_FROM_EVENT:-$PR_FROM_INPUT}"
+          if ! [[ "$pr" =~ ^[0-9]+$ ]]; then echo "import-gate: pr must be a pull request number"; exit 1; fi
+          base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq .base.sha)
+          head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq .head.sha)
+          if [ -z "$EVENT_HEAD" ] && [ "$head" != "$GITHUB_SHA" ]; then
+            echo "import-gate: pull request #$pr has moved to $head since this run started on $GITHUB_SHA; its own run checks the new head"
+            exit 1
+          fi
+          {
+            echo "number=$pr"
+            echo "base=$base"
+            echo "head=${EVENT_HEAD:-$GITHUB_SHA}"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.pr.outputs.base }}
+          fetch-depth: 0
+      - name: Check the tooling is installed on the base branch
+        id: installed
+        run: |
+          if [ -f scripts/import-gate.mjs ]; then echo "yes=true" >> "$GITHUB_OUTPUT"; else echo "import-gate: tooling not installed on the base branch yet; passing"; fi
+      - uses: actions/setup-node@v4
+        if: steps.installed.outputs.yes == 'true'
+        with:
+          node-version-file: .nvmrc
+      - name: Fetch the pull request head as data
+        if: steps.installed.outputs.yes == 'true'
+        run: git fetch origin "+refs/pull/${{ steps.pr.outputs.number }}/head:refs/remotes/pr/head"
+      - name: Run the import gate
+        if: steps.installed.outputs.yes == 'true'
+        run: node scripts/import-gate.mjs --pr ${{ steps.pr.outputs.number }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.pr.outputs.base }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
