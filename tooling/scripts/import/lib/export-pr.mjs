@@ -7,12 +7,13 @@ export const EXPORT_TEMPLATE_PATH = ".github/PULL_REQUEST_TEMPLATE/export.md";
 
 /**
  * Fills the Export template.
- * @param {{template: string, exportIssue: number|null, revision: string, fingerprint: string}} input The template text, the Export sub-issue (null keeps its placeholder), the export revision and the fingerprint.
+ * @param {{template: string, exportIssue: number|null, revision: string, fingerprint: string, closes?: boolean}} input The template text, the Export sub-issue (null keeps its placeholder), the export revision, the fingerprint, and whether the pull request closes the sub-issue (default true); false removes the template's Closes line (B6).
  * @returns {string} The body, ending with exactly one "AI-Fingerprint: sha256:<fingerprint>" line.
  */
-export function exportPrBody({ template, exportIssue, revision, fingerprint }) {
+export function exportPrBody({ template, exportIssue, revision, fingerprint, closes = true }) {
   let body = template.replace(/Export revision: <[^>]*>/, `Export revision: ${revision.slice(0, 7)}`);
-  if (exportIssue !== null && exportIssue !== undefined) body = body.replace("<the Export sub-issue number>", String(exportIssue));
+  if (!closes) body = body.replace(/^Closes #.*\n/m, "");
+  else if (exportIssue !== null && exportIssue !== undefined) body = body.replace("<the Export sub-issue number>", String(exportIssue));
   body = body.replace(/^AI-Fingerprint: .*$\n?/gm, "").replace(/\s*$/, "");
   return `${body}\n\n${fingerprintLine(fingerprint)}\n`;
 }

@@ -31,12 +31,12 @@ function runGit(args, env) {
 }
 
 /**
- * The division's clone address, from the group's origin (plan decision): the same host and form with owner/name replaced; for an origin that is a local folder, the folder "<owner>/<name>.git" beside it.
+ * The division's clone address, from the group's origin (plan decision): the same host and form with owner/name replaced, for an origin written as an https, http, ssh or git URL, with its port if it has one, or as user@host:owner/name; for an origin that is a local folder, the folder "<owner>/<name>.git" beside it.
  * @param {{origin: string, repository: string}} input The group's origin URL or folder, and the division as "owner/name".
  * @returns {string} The address to clone.
  */
 export function divisionAddress({ origin, repository }) {
-  const https = /^(https:\/\/[^/]+\/)[^/]+\/[^/]+?(?:\.git)?\/?$/.exec(origin);
+  const https = /^((?:https?|ssh|git):\/\/[^/]+\/)[^/]+\/[^/]+?(?:\.git)?\/?$/.exec(origin);
   if (https) return `${https[1]}${repository}.git`;
   const ssh = /^([^@/\s]+@[^:/\s]+:)[^/]+\/[^/]+?(?:\.git)?$/.exec(origin);
   if (ssh) return `${ssh[1]}${repository}.git`;

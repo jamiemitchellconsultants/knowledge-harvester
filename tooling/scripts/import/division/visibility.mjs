@@ -2,6 +2,7 @@
 // Division evidence reaches more readers than the division has only with the source's agreement (B59): the source
 // repository is itself as visible as the group, or the source owner's approval is recorded. GitHub's visibility is
 // the only thing that can be compared cheaply, so equal visibility is stated for the reviewers, not decided here.
+import { codeSpan } from "../lib/safe-text.mjs";
 
 /** How widely each GitHub visibility reaches, from narrowest. */
 export const VISIBILITY_RANK = { private: 0, internal: 1, public: 2 };
@@ -46,6 +47,15 @@ export async function sourceVisibility({ gh, url, host }) {
 }
 
 /**
+ * The readers approval reference as the Warnings section and the stage report show it (B59). The member wrote it, so it is shown as a link only when it is nothing but a plain https address, and otherwise as a code span, in which GitHub notifies nobody for an @name and closes no issue for a closing keyword.
+ * @param {string} reference The recorded reference.
+ * @returns {string} The address, or the code span.
+ */
+function referenceText(reference) {
+  return /^https:\/\/[\w./#~-]+$/.test(reference) ? reference : codeSpan(reference);
+}
+
+/**
  * Decides whether division evidence may reach the group's readers (B59), and what the Warnings section says.
  * @param {{group: string, division: string, divisionName: string, source: string|null, approval: import("../lib/division-review.mjs").DivisionReview["readersApproval"]}} input Both visibilities, the division as "owner/name", the source's visibility (null when not yet looked up), and the recorded approval.
  * @returns {{refused: string} | {warnings: string[], needsSource: boolean}} Refused when the group is wider and neither the source nor an approval covers it; needsSource is true when the group is wider, no approval covers it and the source has not been looked up yet.
@@ -58,7 +68,7 @@ export function readersDecision({ group, division, divisionName, source, approva
   }
   const wider = `The group repository is ${group} and the division repository ${divisionName} is ${division}.`;
   if (approval && rank(approval.visibility) >= rank(group)) {
-    return { warnings: [`${wider} The source owner agreed to ${approval.visibility === "internal" ? "an internal" : "a public"} readership: ${approval.reference}.`], needsSource: false };
+    return { warnings: [`${wider} The source owner agreed to ${approval.visibility === "internal" ? "an internal" : "a public"} readership: ${referenceText(approval.reference)}.`], needsSource: false };
   }
   if (source === null) return { warnings: [], needsSource: true };
   if (rank(source) >= rank(group)) {

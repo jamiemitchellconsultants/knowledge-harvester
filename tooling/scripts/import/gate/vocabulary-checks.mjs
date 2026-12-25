@@ -16,13 +16,31 @@ function nameOf(iri, namespace) {
   return iri.slice(Math.max(iri.lastIndexOf("#"), iri.lastIndexOf("/")) + 1);
 }
 
+const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+
+/** Whether a predicate gives its subject a type, as any reader of Turtle takes it: "a", rdf:type under whatever prefix the file gives that namespace, or the full address. The kit's parser returns the predicate as written. */
+const givesType = (predicate, prefixes) => predicate === "a" || predicate === "rdf:type" || expandTerm(predicate, prefixes) === RDF_TYPE;
+
 /**
- * Checks that every term the group declares (a subject with an "a" triple, other than ":") is in the group namespace, and that the kit config agrees (B66).
+ * Whether the Turtle holds a statement in a block that starts with a prefix line. The kit's parser skips the whole of such a block, but another reader of Turtle would not, so nothing that reads through the kit sees the statement.
+ * @param {string} ttlText The Turtle.
+ * @returns {boolean} True when a block that starts with a prefix line holds a line that is not one.
+ */
+export function hidesStatements(ttlText) {
+  return ttlText.split(/\n\s*\n/).some((block) => /^\s*@prefix/.test(block) && block.split("\n").some((line) => line.trim() && !/^\s*@prefix\s/.test(line)));
+}
+
+/** The problem for a file that hidesStatements. */
+const hiddenProblem = (ttlPath) => `${ttlPath} holds a statement right after a prefix line, where the ontology kit does not read it.`;
+
+/**
+ * Checks that every term the group declares (a subject with a type, other than ":") is in the group namespace, and that the kit config agrees (B66).
+ * A type is "a", rdf:type or its full address, since the division reads all three alike. A statement that the kit's parser does not read fails too, because it could declare a term that this check never sees.
  * References to other ontologies' terms (objects) are allowed.
- * @param {{ttlText: string, namespace: string, kitNamespace: string, parseTurtle: (text: string) => {subject: string, predicate: string, object: string}[]}} input Turtle, group namespace, ontology.config.json namespaceUri and the kit parser.
+ * @param {{ttlText: string, namespace: string, kitNamespace: string, parseTurtle: (text: string) => {subject: string, predicate: string, object: string}[], ttlPath?: string}} input Turtle, group namespace, ontology.config.json namespaceUri, the kit parser and the Turtle path for messages (default docs/ontology.ttl).
  * @returns {string[]} Problems.
  */
-export function checkDeclaredNamespace({ ttlText, namespace, kitNamespace, parseTurtle }) {
+export function checkDeclaredNamespace({ ttlText, namespace, kitNamespace, parseTurtle, ttlPath = "docs/ontology.ttl" }) {
   const problems = [];
   if (kitNamespace !== namespace) {
     problems.push(`ontology.config.json namespaceUri (${kitNamespace}) differs from confluence-import.json namespace (${namespace}).`);
@@ -30,23 +48,23 @@ export function checkDeclaredNamespace({ ttlText, namespace, kitNamespace, parse
   const prefixes = parsePrefixes(ttlText);
   const seen = new Set();
   for (const triple of parseTurtle(ttlText)) {
-    if (triple.predicate !== "a" || triple.subject === ":" || seen.has(triple.subject)) continue;
+    if (!givesType(triple.predicate, prefixes) || triple.subject === ":" || seen.has(triple.subject)) continue;
     seen.add(triple.subject);
     const iri = expandTerm(triple.subject, prefixes);
     if (iri === null) {
-      problems.push(`Term ${triple.subject} uses a prefix that docs/ontology.ttl does not declare.`);
+      problems.push(`Term ${triple.subject} uses a prefix that ${ttlPath} does not declare.`);
       continue;
     }
     if (!iri.startsWith(namespace)) {
       problems.push(`Term ${nameOf(iri, namespace)} is declared as ${iri}, outside the group namespace ${namespace}.`);
     }
   }
+  if (hidesStatements(ttlText)) problems.push(hiddenProblem(ttlPath));
   return problems;
 }
 
 /** What a reference holds (ADR 0013). */
 const REFERENCE_PREDICATES = ["owl:sameAs", "kit:invariant", "a", "rdfs:label"];
-const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 /**
  * The triples with every subject in the group's namespace written as ":Name", whatever prefix or full address the file uses, and every other one that can be expanded as "<address>".
@@ -58,8 +76,7 @@ export function localTriples({ ttlText, triples, namespace }) {
   return triples.map((triple) => {
     const address = expandTerm(triple.subject, prefixes);
     const subject = address === null ? triple.subject : address.startsWith(namespace) ? `:${address.slice(namespace.length)}` : `<${address}>`;
-    const typed = triple.predicate === "rdf:type" || triple.predicate === `<${RDF_TYPE}>`;
-    return { ...triple, subject, predicate: typed ? "a" : triple.predicate };
+    return { ...triple, subject, predicate: givesType(triple.predicate, prefixes) ? "a" : triple.predicate };
   });
 }
 
@@ -154,9 +171,7 @@ export function checkKitStatements({ ttlText, kit, ttlPath = "docs/ontology.ttl"
   const isLink = ({ subject, predicate }) => subject.startsWith(`:${REUSED_PREFIX}`) && REFERENCE_PREDICATES.includes(predicate);
   const unknown = new Set(triples.filter((triple) => !isLink(triple) && !written.has(key(triple))).map(({ subject, predicate }) => `${displayField(predicate)} about ${displayField(subject)}`));
   const problems = [...unknown].map((what) => `${ttlPath} states ${what}, which the ontology kit does not write. A vocabulary has no place for it.`);
-  // The kit skips a whole block that starts with a prefix line, but another reader of Turtle would not.
-  const hidden = ttlText.split(/\n\s*\n/).some((block) => /^\s*@prefix/.test(block) && block.split("\n").some((line) => line.trim() && !/^\s*@prefix\s/.test(line)));
-  if (hidden) problems.push(`${ttlPath} holds a statement right after a prefix line, where the ontology kit does not read it.`);
+  if (hidesStatements(ttlText)) problems.push(hiddenProblem(ttlPath));
   return problems;
 }
 
@@ -195,5 +210,5 @@ export function checkVocabulary({ config, ttlText, kitConfig, parseTurtle, ttlPa
   if (!config.namespace) return { problems: ["namespace is empty in confluence-import.json."], notes: [] };
   if (ttlText === null) return { problems: [`${ttlPath} is missing at the head commit.`], notes: [] };
   if (!kitConfig) return { problems: ["ontology.config.json is missing or invalid at the head commit."], notes: [] };
-  return { problems: checkDeclaredNamespace({ ttlText, namespace: config.namespace, kitNamespace: kitConfig.namespaceUri, parseTurtle }), notes: [] };
+  return { problems: checkDeclaredNamespace({ ttlText, namespace: config.namespace, kitNamespace: kitConfig.namespaceUri, parseTurtle, ttlPath }), notes: [] };
 }

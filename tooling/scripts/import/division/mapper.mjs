@@ -8,14 +8,16 @@ import { EVIDENCE_KINDS } from "../lib/evidence-kind.mjs";
 import { byFactNumber, listChanges } from "../lib/extract-changes.mjs";
 import { PATH_OUTCOMES } from "../lib/repository-manifest.mjs";
 import { displayField } from "../lib/safe-text.mjs";
-import { emptyReview } from "../lib/division-review.mjs";
+import { GRAPH_DROPPED, emptyReview, shownReason } from "../lib/division-review.mjs";
 import { manifestEntries, pathFacts } from "./evidence.mjs";
 import { statementOf } from "./wording.mjs";
 
 /**
  * @typedef {object} MapNotes What the pull request and the stage report say besides the extract.
  * @property {{path: string|null, rule: string}[]} leftOut Records left out under B27: an evidence path, or null when the path itself is suspected, and the rule.
- * @property {number} withoutEvidence Decision records with no evidence (B51).
+ * @property {number} records How many records the projection has for the source, whether or not they gave a fact.
+ * @property {number} withoutEvidence Decision records that the projection gives no evidence for (B51). A record whose evidence the owner team excluded is not one of them.
+ * @property {number} excludedOnly Records whose every evidence file the owner team excluded, so that they gave no fact (B66).
  * @property {{path: string, roles: string[]}[]} mixedRoles Paths with roles of different kinds (B21).
  * @property {number} hiddenPaths Evidence paths whose own name a secret rule matches, written nowhere.
  * @property {number} agentText Records whose statement holds text addressed to an AI agent (B45).
@@ -55,13 +57,13 @@ export function factKey(statement, evidence) {
   return canonicalJson([statement, triples]);
 }
 
-/** The reason of a fact superseded because the source's graph stopped making its assertion while its files stayed the same (B50, ADR 0017). */
-export const GRAPH_DROPPED = "The source's knowledge graph no longer makes this assertion.";
+// Re-exported from lib/division-review.mjs, where the gate reads it too.
+export { GRAPH_DROPPED };
 
 /** The reason every published fact gets when the source no longer publishes its usage (B34). */
 export const NO_LONGER_PUBLISHED = "The source no longer publishes its usage in the division, so its evidence is withdrawn.";
 
-/** The reason of an evidence file whose only records give a fact the owner team corrected (B60). */
+/** The reason of an evidence file whose only records give a fact the owner team corrected (B64). */
 export const CORRECTED_ONLY = "Its only records give a fact that the owner team corrected.";
 
 /**
@@ -74,16 +76,22 @@ export function keyOfFact({ statement, citations }) {
 }
 
 /**
- * Why a published fact whose key no record gives any more is superseded (B33, B50, ADR 0017). The first that applies wins:
- * 1. a path it cites is not listed now: path-left, "<path> is no longer listed for the source in the usage projection.";
- * 2. a path it cites has another blob id than the content id the published manifest records for it: lines-changed, "<path> changed, and the source's knowledge graph no longer makes this assertion at these lines.";
- * 3. otherwise: corrected, with GRAPH_DROPPED.
+ * Why a published fact whose key no record gives any more is superseded (B33, B50, B66, ADR 0017). The first that applies wins:
+ * 1. the owner team excluded a path it cites: path-left, "The owner team excluded <path>: <reason>", or "The owner team excluded <path> and gave no reason.";
+ * 2. a path it cites is not listed now: path-left, "<path> is no longer listed for the source in the usage projection.";
+ * 3. a path it cites has another blob id than the content id the published manifest records for it: lines-changed, "<path> changed, and the source's knowledge graph no longer makes this assertion at these lines.";
+ * 4. otherwise: corrected, with GRAPH_DROPPED.
  * @param {import("../lib/extract-page.mjs").FactData} fact The published fact.
- * @param {{listed: Map<string, {contentId: string}>, publishedPaths: Map<string, {contentId: string|null}>}} paths The evidence files listed now, without hidden ones, and the published manifest's entries, both by path.
+ * @param {{listed: Map<string, {contentId: string}>, publishedPaths: Map<string, {contentId: string|null}>, excluded?: Map<string, string|null>}} paths The evidence files listed now, without hidden or excluded ones; the published manifest's entries; and the recorded reason of each file the owner team excluded (default none); all by path.
  * @returns {{cause: "path-left"|"lines-changed"|"corrected", reason: string, replacements: string[]}} The superseded value, with no replacements yet.
  */
-export function goneCause({ citations }, { listed, publishedPaths }) {
+export function goneCause({ citations }, { listed, publishedPaths, excluded = new Map() }) {
   const paths = [...new Set(citations.map(({ path }) => path))];
+  const dropped = paths.find((path) => excluded.has(path));
+  if (dropped !== undefined) {
+    const reason = excluded.get(dropped);
+    return { cause: "path-left", reason: `The owner team excluded ${displayField(dropped)}${reason === null ? " and gave no reason." : `: ${reason}`}`, replacements: [] };
+  }
   const left = paths.find((path) => !listed.has(path));
   if (left !== undefined) return { cause: "path-left", reason: `${displayField(left)} is no longer listed for the source in the usage projection.`, replacements: [] };
   const changed = paths.find((path) => listed.get(path).contentId !== (publishedPaths.get(path)?.contentId ?? null));
@@ -98,11 +106,11 @@ export function goneCause({ citations }, { listed, publishedPaths }) {
  * - otherwise: superseded as goneCause says, keeping the citations it was published with (B33, B50).
  * Every group that no published fact kept becomes a new fact, numbered from the published nextFact (1 on a first export) in key order, on the system topic, unconfirmed and unsearched. A fact superseded in this run names as replacements the new facts with its statement (B50).
  * With withdrawn true, every published fact that is not superseded is superseded with path-left and NO_LONGER_PUBLISHED, whatever goneCause would say (B34).
- * A published fact that is not superseded and has a correction is superseded with corrected and that reason, and no replacements, before anything else is decided for it (B60).
- * @param {{groups: Map<string, {statement: string, evidence: import("./projection.mjs").UsageEvidence[]}>, listed: Map<string, {contentId: string, evidenceKind: string}>, commit: string, published: import("../lib/extract-store.mjs").ExtractData|null, withdrawn?: boolean}} input The record groups by key, the evidence files listed now, the source commit, the published extract or null, and whether the source no longer publishes its usage (default false).
+ * A published fact that is not superseded and has a correction is superseded with corrected and that reason, and no replacements, before anything else is decided for it (B64).
+ * @param {{groups: Map<string, {statement: string, evidence: import("./projection.mjs").UsageEvidence[]}>, listed: Map<string, {contentId: string, evidenceKind: string}>, commit: string, published: import("../lib/extract-store.mjs").ExtractData|null, withdrawn?: boolean, corrections?: Map<string, {reason: string}>, excluded?: Map<string, string|null>}} input The record groups by key, the evidence files listed now, the source commit, the published extract or null, whether the source no longer publishes its usage (default false), the corrections by fact id with the reason to show, and the excluded paths as goneCause takes them (both default none).
  * @returns {{facts: import("../lib/extract-page.mjs").FactData[], current: {id: string, key: string}[], nextFact: number}} Every fact in number order, the facts that are not superseded with their keys, and the next free number.
  */
-export function carryFacts({ groups, listed, commit, published, withdrawn = false, corrections = new Map() }) {
+export function carryFacts({ groups, listed, commit, published, withdrawn = false, corrections = new Map(), excluded = new Map() }) {
   const citationsOf = (evidence) => evidence.map(({ path, startLine, endLine }) => ({ path, commit, lines: [startLine, endLine], evidenceKind: listed.get(path).evidenceKind, lastChanged: null }));
   const publishedPaths = new Map((published?.manifest.paths ?? []).map((entry) => [entry.path, entry]));
   const facts = [], current = [], kept = new Set(), supersededNow = [];
@@ -117,7 +125,7 @@ export function carryFacts({ groups, listed, commit, published, withdrawn = fals
       facts.push({ ...structuredClone(fact), citations: citationsOf(groups.get(key).evidence) });
       current.push({ id: fact.id, key });
     } else {
-      const cause = withdrawn ? { cause: "path-left", reason: NO_LONGER_PUBLISHED, replacements: [] } : goneCause(fact, { listed, publishedPaths });
+      const cause = withdrawn ? { cause: "path-left", reason: NO_LONGER_PUBLISHED, replacements: [] } : goneCause(fact, { listed, publishedPaths, excluded });
       const superseded = { ...structuredClone(fact), superseded: cause };
       facts.push(superseded);
       supersededNow.push(superseded);
@@ -163,7 +171,7 @@ function divisionManifest({ source, paths, nextFact, published, changes }) {
 /**
  * The records as fact groups, with what was left out (B26, B27, B51). A group is one key: its statement, its cited evidence, and the records and nodes that give it.
  * @param {import("./projection.mjs").UsageSource} source The source.
- * @returns {{groups: Map<string, {statement: string, evidence: object[], records: string[], nodes: Map<string, string>}>, notes: MapNotes, leftOutPaths: Map<string, string>, hidden: Set<string>}} Groups by key; notes without staleCommit; the reason for each path whose only records were left out; the evidence paths written nowhere because their names look like secrets.
+ * @returns {{groups: Map<string, {statement: string, evidence: object[], records: string[], nodes: Map<string, string>}>, notes: MapNotes, leftOutPaths: Map<string, string>, hidden: Set<string>}} Groups by key; notes without records, excludedOnly, mixedRoles and staleCommit; the reason for each path whose only records were left out; the evidence paths written nowhere because their names look like secrets.
  */
 function groupRecords(source) {
   const nodes = new Map(source.nodes.map((node) => [node.iri, node]));
@@ -218,7 +226,7 @@ export function nodeIndexOf(facts, groups) {
   return { schemaVersion: 1, facts: Object.fromEntries(entries) };
 }
 
-/** The gaps, manifest, change list and node index around a set of facts (B17, B18, B19, B36). A topic has a gap exactly when it has no fact that is not superseded. Each excluded entry is listed with the outcome excluded and its reason (B62), in path order with the rest. */
+/** The gaps, manifest, change list and node index around a set of facts (B17, B18, B19, B36). A topic has a gap exactly when it has no fact that is not superseded. Each excluded entry is listed with the outcome excluded and its reason (B66), in path order with the rest. */
 function finishExport({ pin, source, published, facts, current, nextFact, groups, listed, reasons, notes, excludedEntries = [], excludedPaths = new Map() }) {
   const live = facts.filter(({ superseded }) => !superseded);
   const answered = new Set(live.map(({ topic }) => topic));
@@ -240,8 +248,8 @@ function finishExport({ pin, source, published, facts, current, nextFact, groups
 /**
  * Turns the named source's entry, and the published extract, into what the export writes (C26, ADR 0017). It has no I/O.
  * Statuses as before (B18, B28, B55). Records are grouped as before (B13, B19, B22, B24, B25, B26, B27, B51), and carryFacts numbers them against the published extract (B31, B33, B50). A topic has a gap exactly when it has no fact that is not superseded (B17, B18). The change list is listChanges against the published extract, and source.previousCommit is its commit (B36).
- * A published extract from another source repository is refused (B56, B3).
- * The owner team's corrections are applied (B60): a record group whose key a correction records gives no fact, and the corrected fact is superseded with the recorded reason. Confirmations are applied (B61): a current fact whose id and key a confirmation records has its confirmation set to the recorded link; a confirmation whose fact is superseded, or whose key no longer matches, is kept in the review record and applied to nothing. Exclusions are applied (B62): an excluded path is dropped from every record's evidence before records are grouped, so a record citing only excluded paths gives no fact and one citing others too gives its fact from those alone; for goneCause an excluded path counts as not listed, so a published fact that cites one is superseded path-left; and the manifest lists each excluded path that the projection lists with the outcome excluded, its reason, the projection's content identity and line count, and no EvidenceKind or encoding.
+ * A published extract from another source repository is refused (B56, B3). notes.mixedRoles names only files that the manifest lists as evidence, so never an excluded one or one whose name is written nowhere.
+ * The owner team's corrections are applied (B64): a record group whose key a correction records gives no fact, and the corrected fact is superseded with the recorded reason, or NO_REASON. Confirmations are applied (B61): a current fact whose id and key a confirmation records has its confirmation set to the recorded link; a confirmation whose fact is superseded, or whose key no longer matches, is kept in the review record and applied to nothing. Exclusions are applied (B66): an excluded path is dropped from every record's evidence before records are grouped, so a record citing only excluded paths gives no fact, and is counted in notes.excludedOnly, and one citing others too gives its fact from those alone; a published fact that cites an excluded path is superseded path-left, and says that the owner team excluded it; and the manifest lists each excluded path that the projection lists with the outcome excluded, its reason or NO_REASON, the projection's content identity and line count, and no EvidenceKind or encoding.
  * @param {{pin: {repository: string, sourceId: string}, read: ReadProjection, published: import("../lib/extract-store.mjs").ExtractData|null, review?: import("../lib/division-review.mjs").DivisionReview}} input The pin's repository and source id, what the reader returned, the extract on the default branch or null, and the owner team's review record (default empty).
  * @returns {MappedExport | {refused: string}} What to write, or why nothing may be.
  */
@@ -249,27 +257,30 @@ export function mapSource({ pin, read, published, review = emptyReview() }) {
   const refused = statusRefusal({ read, pin, published });
   if (refused) return { refused };
   if (published && read.source.url !== published.manifest.source.url) {
-    return { refused: `The source id ${pin.sourceId} names the source repository ${read.source.url}, but this group's extract holds evidence from ${published.manifest.source.url}. An extract holds one source repository's evidence, so this system's evidence goes in a new group. Nothing was written.` };
+    // Both addresses are another repository's text, so their terminal controls are made visible.
+    return { refused: `The source id ${pin.sourceId} names the source repository ${displayField(read.source.url)}, but this group's extract holds evidence from ${displayField(published.manifest.source.url)}. An extract holds one source repository's evidence, so this system's evidence goes in a new group. Nothing was written.` };
   }
   const { source } = read;
   const kinds = pathFacts(source);
   if (kinds.refused) return { refused: kinds.refused };
-  // An excluded file is evidence for nothing (B62): records are grouped as if they did not cite it.
-  const excludedPaths = new Map(review.exclusions.map(({ path, reason }) => [path, reason]));
-  const records = source.records.map((record) => ({ ...record, evidence: record.evidence.filter(({ path }) => !excludedPaths.has(path)) }))
-    .filter((record) => record.evidence.length || record.type === "decision");
+  // An excluded file is evidence for nothing (B66): records are grouped as if they did not cite it.
+  const excluded = new Map(review.exclusions.map(({ path, reason }) => [path, reason]));
+  const excludedPaths = new Map(review.exclusions.map(({ path, reason }) => [path, shownReason(reason)]));
+  // A record that cites only excluded files is counted as that, and never as a record without evidence (B51).
+  const excludedOnly = ({ evidence }) => evidence.length > 0 && evidence.every(({ path }) => excludedPaths.has(path));
+  const records = source.records.filter((record) => !excludedOnly(record))
+    .map((record) => ({ ...record, evidence: record.evidence.filter(({ path }) => !excludedPaths.has(path)) }));
   const { groups, notes, leftOutPaths, hidden } = groupRecords({ ...source, records });
   const reasons = new Map(leftOutPaths);
   for (const { key } of review.corrections) {
     for (const { path } of groups.get(key)?.evidence ?? []) if (!reasons.has(path)) reasons.set(path, CORRECTED_ONLY);
     groups.delete(key);
   }
-  const corrections = new Map(review.corrections.map(({ factId, reason }) => [factId, { reason }]));
+  const corrections = new Map(review.corrections.map(({ factId, reason }) => [factId, { reason: shownReason(reason) }]));
   const listedAll = new Map([...kinds.paths].filter(([path]) => !hidden.has(path)));
-  // For goneCause an excluded path is not listed, so a published fact that cites one is superseded as path-left (B62).
   const listed = new Map([...listedAll].filter(([path]) => !excludedPaths.has(path)));
   const excludedEntries = [...listedAll].filter(([path]) => excludedPaths.has(path));
-  const carried = carryFacts({ groups, listed, commit: source.commit, published, withdrawn: source.status === "not-published", corrections });
+  const carried = carryFacts({ groups, listed, commit: source.commit, published, withdrawn: source.status === "not-published", corrections, excluded });
   // A confirmation applies only to the fact it was made for, while its evidence is unchanged (B61).
   const confirmed = new Map(review.confirmations.map(({ factId, key, record }) => [factId, { key, record }]));
   for (const fact of carried.facts) {
@@ -279,6 +290,6 @@ export function mapSource({ pin, read, published, review = emptyReview() }) {
   const { facts, current, nextFact } = carried;
   return finishExport({
     pin, source, published, facts, current, nextFact, groups, listed, reasons, excludedEntries, excludedPaths,
-    notes: { ...notes, mixedRoles: kinds.mixedRoles, staleCommit: source.stale ? source.commit : null },
+    notes: { ...notes, records: source.records.length, excludedOnly: source.records.filter(excludedOnly).length, mixedRoles: kinds.mixedRoles.filter(({ path }) => listed.has(path)), staleCommit: source.stale ? source.commit : null },
   });
 }

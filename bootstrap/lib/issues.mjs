@@ -47,6 +47,15 @@ export async function findTrackingIssues(gh) {
 }
 
 /**
+ * Whether a group's tracking issue has a sub-issue for a phase. A division group's lists only what its scope delivers; an upgrade that widens it adds the rest (B52).
+ * @param {{exportSource?: string, tooling: import("../../tooling/scripts/import/lib/tooling-manifest.mjs").ToolingManifest|null, phase: string}} input The group's ExportSource (default "confluence"), its installed manifest, or null when that cannot be read, and an ImportPhase value.
+ * @returns {boolean} True for every phase of a group that is not division-only, otherwise whether the manifest delivers the phase; false when a division group has no manifest to say.
+ */
+export function hasPhaseIssue({ exportSource = "confluence", tooling, phase }) {
+  return exportSource !== "division" || (tooling !== null && isDelivered(tooling, phase));
+}
+
+/**
  * Creates the tracking issue and one labelled sub-issue per ImportPhase. Issues that already exist are found by their markers and are not created again.
  * An existing phase sub-issue whose body differs from phaseIssueBody for the installed scope is updated, so an upgrade that widens the scope,
  * or adds guidance such as the expert consultation (B45), reaches repositories bootstrapped earlier.
@@ -73,8 +82,7 @@ export async function ensureTrackingIssues({ gh, groupName, tooling, exportSourc
   const phases = { ...found.phases };
   const updated = [];
   for (const phase of PHASES) {
-    // A division group's tracking issue lists only what its scope delivers; an upgrade that widens it adds the rest (B52).
-    if (exportSource === "division" && phases[phase] === undefined && !isDelivered(tooling, phase)) continue;
+    if (phases[phase] === undefined && !hasPhaseIssue({ exportSource, tooling, phase })) continue;
     const body = phaseIssueBody(phase, isDelivered(tooling, phase));
     if (phases[phase] !== undefined) {
       if (found.bodies[phase] !== body) {

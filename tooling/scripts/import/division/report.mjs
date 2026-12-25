@@ -19,6 +19,18 @@ export function refusalReport(summary, { affected = [], nextAction = "Put right 
 }
 
 /**
+ * The report for a command that could not complete (B49): its options could not be read, or one of its own Git or GitHub calls failed.
+ * @param {string|null} cause What stopped it, in the command's own words and ending in a full stop, or null when it has none.
+ * @returns {import("../lib/stage-report.mjs").StageReport} Outcome failed, role owner team. Without a cause it says only that the command could not complete, and sends the owner team to preflight.
+ */
+export function stoppedReport(cause) {
+  if (cause === null) {
+    return refusalReport("Could not complete the command.", { nextAction: "Run node scripts/division-export.mjs preflight to check the settings and your access, then run the same command again." });
+  }
+  return refusalReport(cause, { nextAction: "Put right what is named above, then run the same command again." });
+}
+
+/**
  * The report for settings that stop the export (B54).
  * @param {string[]} missing From missingDivisionPreconditions.
  * @returns {import("../lib/stage-report.mjs").StageReport} Outcome failed, each setting under affected.

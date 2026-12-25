@@ -44,6 +44,29 @@ const SKILLS_SOURCE = ".github/skills/";
 export const SKILL_MIRRORS = [".claude/skills/", ".agents/skills/"];
 
 /**
+ * Tooling paths that an earlier release shipped and this one does not, in the form PHASE_FILES uses. An upgrade deletes only what isToolingPath recognises, so an entry that is dropped from PHASE_FILES is moved here. Left out, groups keep the old file, and an upgrade only takes it off their list.
+ * A path under scripts/import/, or under a folder that PHASE_FILES still names, needs no entry.
+ */
+export const RETIRED_FILES = [];
+
+/** The folder that holds nothing but the tooling's own code, in every release. */
+const TOOLING_FOLDER = "scripts/import/";
+
+/**
+ * Whether a path is one that the tooling installs to, so that an upgrade may delete the file there. The list in import/tooling.json does not settle it: that file is in the group repository, and a hand edit or a bad merge can put any path in it.
+ * A tooling path is a relative path in its normal form with "/": no empty, "." or ".." part, no backslash and no drive letter. It is also under scripts/import/, under a folder entry of PHASE_FILES or RETIRED_FILES or that folder's copy in a skill mirror, or it is one of their file entries.
+ * @param {unknown} file A path as import/tooling.json lists it.
+ * @returns {boolean} True for a tooling path.
+ */
+export function isToolingPath(file) {
+  if (typeof file !== "string" || file.includes("\\") || /^[A-Za-z]:/.test(file) || file.split("/").some((part) => part === "" || part === "." || part === "..")) return false;
+  if (file.startsWith(TOOLING_FOLDER)) return true;
+  const places = [...Object.values(PHASE_FILES).flat(), ...RETIRED_FILES]
+    .flatMap((entry) => (entry.startsWith(SKILLS_SOURCE) ? [entry, ...SKILL_MIRRORS.map((mirror) => mirror + entry.slice(SKILLS_SOURCE.length))] : [entry]));
+  return places.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry));
+}
+
+/**
  * The file under tooling/ an installed path is copied from: the .github/skills/ original for a skill mirror, the same path otherwise.
  * @param {string} file An installed path relative to the group repository root, using "/".
  * @returns {string} The path relative to tooling/.

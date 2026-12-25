@@ -36,6 +36,44 @@ const macroParameter = (macro, name) => {
   return parameter ? rawText(parameter).trim() : null;
 };
 
+const WORD = /[\p{L}\p{N}]/u;
+
+/**
+ * Escapes text from a page so that Markdown shows it as it was typed: a backslash, a backtick, an asterisk, a square bracket, an opening angle bracket, a tilde, an ampersand that starts a character reference, and an underscore that is not inside a word.
+ * @param {string} text Text on one line.
+ * @returns {string} The text with a backslash before each of those.
+ */
+export function escapeInline(text) {
+  return String(text)
+    .replace(/[\\`*[\]<~]/g, "\\$&")
+    .replace(/&(?=#?\w+;)/g, "\\&")
+    .replace(/_/g, (underscore, index, whole) => (WORD.test(whole[index - 1] ?? "") && WORD.test(whole[index + 1] ?? "") ? underscore : "\\_"));
+}
+
+/**
+ * Escapes what Markdown would read at the start of a line as a heading, a quote, a list item, a rule or a heading underline.
+ * @param {string} text Text that starts a line, already through escapeInline; it may begin with white space.
+ * @returns {string} The text with a backslash before the marker, or unchanged when it has none.
+ */
+export function escapeLineStart(text) {
+  const [, lead, rest] = /^(\s*)([\s\S]*)$/.exec(text);
+  const numbered = /^(\d{1,9})([.)])(?=\s|$)/.exec(rest);
+  if (numbered) return `${lead}${numbered[1]}\\${rest.slice(numbered[1].length)}`;
+  return /^(#{1,6}(\s|$)|>|[-+](\s|$)|(-{2,}|=+)\s*$)/.test(rest) ? `${lead}\\${rest}` : text;
+}
+
+/** Percent-encodes what would end a Markdown link destination early: white space, round and angle brackets, and a backslash. */
+function destination(url) {
+  return String(url).replace(/[\s()<>\\]/g, (c) => (c === "(" ? "%28" : c === ")" ? "%29" : encodeURIComponent(c)));
+}
+
+/** Text as an inline code span whose backticks outnumber any run of them in the text. */
+function inlineCode(text) {
+  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map(([run]) => run.length));
+  const pad = longest ? " " : "";
+  return `${"`".repeat(longest + 1)}${pad}${text}${pad}${"`".repeat(longest + 1)}`;
+}
+
 /** Wraps text in an inline marker, keeping surrounding spaces outside it. */
 function wrap(text, marker) {
   const [, lead, core, trail] = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
@@ -59,12 +97,13 @@ function prefixLines(text, first, rest = first) {
  * Converts a storage body to Markdown.
  * Supported:
  * - p, h1–h6, strong/b, em/i, code, a, br, hr, blockquote, pre, ul/ol/li (nested by two spaces), table (GFM, first row as header);
- * - the code macro (fenced, with its language parameter);
+ * - the code macro (fenced, with the first word of its language parameter); a fence, and an inline code span, is made longer than any run of backticks it holds;
  * - info, note, warning, tip and panel macros (blockquote, first line "**Info:**" and so on);
  * - the expand macro (a bold title line, then its body);
  * - ac:link to ri:page or ri:attachment, and ac:image of ri:attachment or ri:url.
  *
  * Every other ac:structured-macro becomes placeholder(<macro name>) as its own block. Any other ac: or ri: element becomes placeholder(<element name>) inline. Any other HTML element contributes its children.
+ * Text from the page is escaped, so that Markdown reads none of it as markup: see escapeInline and escapeLineStart. That covers titles, file names and alternative texts where they become link text or a label. A link destination has its white space, brackets and backslashes percent-encoded.
  * Text whitespace collapses to single spaces outside code. Blocks are separated by one blank line, there is no trailing whitespace on any line, and the result ends with exactly one newline (or is "" for an empty body).
  * @param {string} xhtml The storage body.
  * @param {{resolveLink: (target: LinkTarget) => string, resolveAttachment: (filename: string) => string}} resolvers Link destinations chosen by the caller (B15, B59).
@@ -106,7 +145,8 @@ export function convertStorage(xhtml, resolvers) {
       return text ? [text] : [];
     }
     if (HEADINGS.includes(name)) {
-      const text = finishInline(renderInline(node.children)).replace(/\n/g, " ");
+      // A run of "#" at the end would be read as the heading's closing sequence.
+      const text = finishInline(renderInline(node.children)).replace(/\n/g, " ").replace(/(^|\s)(#+)$/, "$1\\$2");
       return text ? [`${"#".repeat(Number(name[1]))} ${text}`] : [];
     }
     if (name === "hr") return ["---"];
@@ -121,7 +161,11 @@ export function convertStorage(xhtml, resolvers) {
     return renderBlocks(node.children);
   };
 
-  const fence = (body, language) => `\`\`\`${language}\n${body.replace(/\n+$/, "")}\n\`\`\``;
+  const fence = (body, language) => {
+    const text = body.replace(/\n+$/, "");
+    const ticks = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map(([run]) => run.length + 1)));
+    return `${ticks}${/^[\w+#.-]+/.exec(language)?.[0] ?? ""}\n${text}\n${ticks}`;
+  };
 
   /** Renders a structured macro as blocks. */
   const renderMacro = (macro) => {
@@ -136,12 +180,12 @@ export function convertStorage(xhtml, resolvers) {
     }
     if (PANEL_MACROS[name]) {
       const label = (name === "panel" && macroParameter(macro, "title")) || PANEL_MACROS[name];
-      const inner = [`**${label}:**`, ...richBody()].join("\n");
+      const inner = [`**${escapeInline(label)}:**`, ...richBody()].join("\n");
       return [prefixLines(inner, "> ")];
     }
     if (name === "expand") {
       const title = macroParameter(macro, "title");
-      return [...(title ? [`**${title}**`] : []), ...richBody()];
+      return [...(title ? [`**${escapeInline(title)}**`] : []), ...richBody()];
     }
     return [unconverted(name || "ac:structured-macro")];
   };
@@ -187,24 +231,31 @@ export function convertStorage(xhtml, resolvers) {
     return [text[0], line(Array(width).fill("---")), ...text.slice(1)].join("\n");
   };
 
-  /** Renders nodes as inline Markdown (not yet tidied). */
-  const renderInline = (nodes) => nodes.map(renderInlineNode).join("");
+  /** Renders nodes as inline Markdown (not yet tidied). A text node that starts a line has its block marker escaped. */
+  const renderInline = (nodes) => {
+    let out = "";
+    for (const node of nodes) out += renderInlineNode(node, /(^|\n)[ \t]*$/.test(out));
+    return out;
+  };
 
-  const renderInlineNode = (node) => {
-    if (node.type === "text") return node.value.replace(/[ \t\r\n\f]+/g, " ");
+  const renderInlineNode = (node, startsLine = false) => {
+    if (node.type === "text") {
+      const text = escapeInline(node.value.replace(/[ \t\r\n\f]+/g, " "));
+      return startsLine ? escapeLineStart(text) : text;
+    }
     const { name } = node;
     if (name === "br") return "\n";
     if (name === "strong" || name === "b") return wrap(renderInline(node.children), "**");
     if (name === "em" || name === "i") return wrap(renderInline(node.children), "*");
     if (name === "code") {
       const text = rawText(node);
-      return text ? `\`${text}\`` : "";
+      return text ? inlineCode(text) : "";
     }
     if (name === "a") {
       const text = renderInline(node.children).trim();
       const href = node.attrs.href;
       if (!href) return text;
-      return `[${text || href}](${resolvers.resolveLink({ kind: "url", href })})`;
+      return `[${text || escapeInline(href)}](${destination(resolvers.resolveLink({ kind: "url", href }))})`;
     }
     if (name === "ac:link") return renderLink(node);
     if (name === "ac:image") return renderImage(node);
@@ -226,16 +277,16 @@ export function convertStorage(xhtml, resolvers) {
     if (page) {
       const title = page.attrs["ri:content-title"] ?? "";
       const target = { kind: "page", title, spaceKey: page.attrs["ri:space-key"] ?? null };
-      return `[${body || title}](${resolvers.resolveLink(target)})`;
+      return `[${body || escapeInline(title)}](${destination(resolvers.resolveLink(target))})`;
     }
     const attachment = childElement(link, "ri:attachment");
     if (attachment) {
       const filename = attachment.attrs["ri:filename"] ?? "";
-      return `[${body || filename}](${resolvers.resolveAttachment(filename)})`;
+      return `[${body || escapeInline(filename)}](${destination(resolvers.resolveAttachment(filename))})`;
     }
     const other = link.children.find((child) => child.type === "element" && child.name.startsWith("ri:"));
     if (other) return unconverted(other.name);
-    return body || (link.attrs["ac:anchor"] ?? "");
+    return body || escapeInline(link.attrs["ac:anchor"] ?? "");
   };
 
   /** Renders ac:image of an attachment or URL. */
@@ -243,12 +294,12 @@ export function convertStorage(xhtml, resolvers) {
     const attachment = childElement(image, "ri:attachment");
     if (attachment) {
       const filename = attachment.attrs["ri:filename"] ?? "";
-      return `![${image.attrs["ac:alt"] ?? filename}](${resolvers.resolveAttachment(filename)})`;
+      return `![${escapeInline(image.attrs["ac:alt"] ?? filename)}](${destination(resolvers.resolveAttachment(filename))})`;
     }
     const url = childElement(image, "ri:url");
     if (url) {
       const href = url.attrs["ri:value"] ?? "";
-      return `![${image.attrs["ac:alt"] ?? ""}](${resolvers.resolveLink({ kind: "url", href })})`;
+      return `![${escapeInline(image.attrs["ac:alt"] ?? "")}](${destination(resolvers.resolveLink({ kind: "url", href }))})`;
     }
     return unconverted("ac:image");
   };

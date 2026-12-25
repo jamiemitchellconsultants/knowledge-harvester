@@ -38,6 +38,18 @@ export const SUPERSEDING_CAUSES = ["lines-changed", "path-left", "corrected", "w
 const GAP_OPENING = "No answer was found for this topic. That is not proof that the system lacks one. Examined: ";
 const UNCONFIRMED = "read from the source; not confirmed by anyone who knows the system";
 const CONFIRMED = "confirmed by someone who knows the system; record: ";
+
+/**
+ * A confirmation's record link as a page can hold it. The page's format ends a link at @, a bracket, an angle bracket or a backtick, which an address may hold, as one to a chat message does, so those are written as their percent escapes, which lead to the same place.
+ * @param {string} text What the team gave, without surrounding white space.
+ * @returns {string|null} The link, or null when the text is not an https address or holds user information.
+ */
+export function pageLink(text) {
+  if (typeof text !== "string" || !/^https:\/\/\S+$/i.test(text) || !URL.canParse(text)) return null;
+  const address = new URL(text);
+  if (address.username || address.password) return null;
+  return address.href.replace(/[@()<>`]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+}
 const NOT_SEARCHED = "not searched";
 const FOUND = "other paths in the selection refer to ";
 const NOT_FOUND = "nothing in the selection was found to refer to ";
@@ -46,8 +58,8 @@ const COMMIT = "(?:[0-9a-f]{40}|[0-9a-f]{64})";
 const SOURCE = new RegExp(`^- Source: \`([^\`]+)@(${COMMIT})\` lines ([1-9]\\d*)-([1-9]\\d*) \\((${EVIDENCE_KINDS.join("|")}), (?:last change unknown|last changed (no later than )?(\\d{4}-\\d\\d-\\d\\d))\\)(?: \\[open\\]\\(\\S+\\))?$`);
 const SUPERSEDED = new RegExp(`^- Superseded: (${SUPERSEDING_CAUSES.join("|")})(?:, replaced by (F[1-9]\\d*(?:, F[1-9]\\d*)*))?: (.+)$`);
 
-// Control characters, line separators and marks that reorder the text a reader sees.
-const INVISIBLE = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
+/** Control characters, line separators and marks that reorder the text a reader sees. A page may hold none of them. */
+export const INVISIBLE = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
 // In a code span a backtick would end it, and a line break or a control character would end the line or hide text.
 const encoded = (text) => text.replace(new RegExp("[%`]|" + INVISIBLE.source, "gu"), (c) => [...Buffer.from(c)].map((byte) => "%" + byte.toString(16).padStart(2, "0")).join(""));
 // Markdown would read a line that starts like this as a heading, a list, a fence or a hidden comment, and not as the statement.

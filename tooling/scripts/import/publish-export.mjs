@@ -7,7 +7,8 @@ import { CommandError } from "./lib/exec.mjs";
 import { createGh } from "./lib/gh.mjs";
 import { createGit } from "./lib/git.mjs";
 import { isProgram } from "./lib/is-program.mjs";
-import { EXTRACT_FOLDER, clearConfluenceContent } from "./lib/repository-manifest.mjs";
+import { ConfigError, loadGroupConfig, sourcesOf } from "./lib/group-config.mjs";
+import { EXTRACT_FOLDER, REPOSITORY_MANIFEST_PATH, clearConfluenceContent } from "./lib/repository-manifest.mjs";
 import { createStageReport, emitStageReport } from "./lib/stage-report.mjs";
 import { EXPORT_TEMPLATE_PATH, exportPrBody, openExportPrUrl } from "./lib/export-pr.mjs";
 import { fingerprintLine, prFingerprint } from "./lib/fingerprint.mjs";
@@ -73,13 +74,24 @@ export function commitMessage({ runUrl, replaces }) {
  * Commits <cwd>/content, apart from the repository extract, as the only change on top of the base revision and pushes it to EXPORT_BRANCH.
  * - replace-branch: the base is origin/<defaultBranch>, pushed with --force.
  * - stack: the base is decision.base, fetched from origin and pushed without force, so a moved branch rejects the push (B48).
- * Uses a temporary detached worktree in workDir and removes it afterwards.
+ * Uses a temporary detached worktree in workDir and removes it afterwards. Every file of the export is staged, also one that an ignore rule matches.
+ * A git command that fails is not thrown: it is returned as the reason, with the next action and the role where they differ from the caller's own.
  * @param {{git: import("./lib/git.mjs").Git, cwd: string, workDir: string, defaultBranch: string, decision: PublishDecision, runUrl: string}} options git for the checkout at cwd, the scratch folder, the default branch, the decision and the run URL.
- * @returns {Promise<{published: true, revision: string} | {published: false, reason: string}>} The pushed commit, or why nothing was published.
+ * @returns {Promise<{published: true, revision: string} | {published: false, reason: string, nextAction?: string, role?: string}>} The pushed commit, or why nothing was published.
  */
 export async function publishExport({ git, cwd, workDir, defaultBranch, decision, runUrl }) {
   const stack = decision.action === "stack";
-  await git.run("fetch", "origin", defaultBranch);
+  try {
+    await git.run("fetch", "origin", defaultBranch);
+  } catch (error) {
+    if (!(error instanceof CommandError)) throw error;
+    return {
+      published: false,
+      reason: `The default branch ${defaultBranch} could not be fetched from origin, so nothing was published. ${error.message}`,
+      nextAction: "Check that the workflow can read the repository, then dispatch the export again",
+      role: "repository administrator",
+    };
+  }
   if (stack) {
     try {
       await git.run("fetch", "origin", EXPORT_BRANCH);
@@ -91,27 +103,81 @@ export async function publishExport({ git, cwd, workDir, defaultBranch, decision
 
   const base = stack ? decision.base : `origin/${defaultBranch}`;
   const inWorktree = (...args) => git.run("-C", workDir, ...args);
-  await git.run("worktree", "add", "--detach", workDir, base);
+  const notCommitted = (error) => {
+    if (!(error instanceof CommandError)) throw error;
+    return {
+      published: false,
+      reason: `The export could not be committed, so nothing was published. ${error.message}`,
+      nextAction: "Report this to the tooling maintainers with this run's log",
+      role: "operator",
+    };
+  };
   try {
-    // The repository extract has its own pull requests, so the branch's copy stays whatever this checkout holds.
-    clearConfluenceContent(workDir);
-    cpSync(join(cwd, "content"), join(workDir, "content"), { recursive: true, filter: (path) => path !== join(cwd, EXTRACT_FOLDER) });
-    await inWorktree("add", "-A", "content");
-    await inWorktree("commit", "-m", commitMessage({ runUrl, replaces: stack ? decision.base : null }));
+    await git.run("worktree", "add", "--detach", workDir, base);
+  } catch (error) {
+    return notCommitted(error);
+  }
+  try {
+    try {
+      // The repository extract has its own pull requests, so the branch's copy stays whatever this checkout holds.
+      clearConfluenceContent(workDir);
+      cpSync(join(cwd, "content"), join(workDir, "content"), { recursive: true, filter: (path) => path !== join(cwd, EXTRACT_FOLDER) });
+      // Forced, because an ignore rule of the group repository or the runner would silently leave an exported file out.
+      await inWorktree("add", "--force", "--all", "content");
+      if (await inWorktree("status", "--porcelain", "--", "content") === "") {
+        return {
+          published: false,
+          reason: stack
+            ? `The export is the same as the revision ${decision.base} under review, so there was nothing to publish.`
+            : `The export is the same as the one ${defaultBranch} already holds, so there was nothing to publish.`,
+          nextAction: "Nothing is needed unless a different export was expected; in that case check the selection and dispatch the export again",
+          role: "owner team",
+        };
+      }
+      await inWorktree("commit", "-m", commitMessage({ runUrl, replaces: stack ? decision.base : null }));
+    } catch (error) {
+      return notCommitted(error);
+    }
     const target = `HEAD:refs/heads/${EXPORT_BRANCH}`;
     try {
       await inWorktree("push", ...(stack ? [] : ["--force"]), "origin", target);
     } catch (error) {
       if (!(error instanceof CommandError)) throw error;
+      // Only the push that is not forced can fail because the branch moved (B48).
+      if (stack) {
+        return {
+          published: false,
+          reason: `The push to ${EXPORT_BRANCH} was rejected: the branch moved during the run, so the published result was left in place. ${error.message}`,
+        };
+      }
       return {
         published: false,
-        reason: `The push to ${EXPORT_BRANCH} was rejected: the branch moved during the run, so the published result was left in place. ${error.message}`,
+        reason: `The push to ${EXPORT_BRANCH} was rejected, so nothing was published. ${error.message}`,
+        nextAction: `Check that the workflow may write to ${EXPORT_BRANCH}: its contents permission, and any branch protection or repository rule that covers the branch. Then dispatch the export again`,
+        role: "repository administrator",
       };
     }
     return { published: true, revision: await inWorktree("rev-parse", "HEAD") };
   } finally {
     await git.run("worktree", "remove", "--force", workDir).catch(() => {});
   }
+}
+
+/**
+ * Whether the Export pull request of the Confluence export closes the Export sub-issue (B6): it does unless the group has a repository source whose export is not on the default branch yet, in which case the gate would refuse the closing line.
+ * @param {{cwd: string, git: import("./lib/git.mjs").Git, defaultBranch: string}} input The checkout, its git and the default branch, fetched as origin/<defaultBranch>.
+ * @returns {Promise<boolean>} False only when the repository export is known to be still to come; true when the group config cannot be read.
+ */
+export async function closesExportIssue({ cwd, git, defaultBranch }) {
+  let config;
+  try {
+    config = loadGroupConfig(cwd);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    return true;
+  }
+  if (!sourcesOf(config).includes("repository")) return true;
+  return await git.show(`origin/${defaultBranch}`, REPOSITORY_MANIFEST_PATH).catch(() => null) !== null;
 }
 
 /**
@@ -144,10 +210,27 @@ const REQUIRED_ENV = ["GITHUB_REPOSITORY", "GITHUB_SERVER_URL", "GITHUB_RUN_ID",
  * Exit 2, before any change, when a variable is missing or there is no content/manifest.json to publish.
  * @param {{cwd: string, env: Record<string, string|undefined>, gh?: import("./lib/gh.mjs").Gh, git?: import("./lib/git.mjs").Git, stdout?: {write(t: string): unknown}}} options Injectable context.
  * After stacking a replacement it starts import-gate for the pull request, because a push made with the workflow token starts no checks.
- * @returns {Promise<number>} 0 published, 1 refused, rejected, or published without the gate started, 2 could not run.
+ * A gh or git command that fails ends in a stage report that says whether anything was published (B69).
+ * @returns {Promise<number>} 0 published, 1 refused, rejected, failed, or published without the gate started, 2 could not run.
  */
 export async function main({ cwd, env, gh, git, stdout = process.stdout }) {
   const emit = (fields) => emitStageReport(createStageReport({ stage: "Export publish", ...fields }), { stdout, env });
+  try {
+    return await publish({ cwd, env, gh, git, emit });
+  } catch (error) {
+    emit({
+      outcome: "failed",
+      summary: `Publishing stopped on an error it did not expect: ${error.message}`,
+      affected: [`${EXPORT_BRANCH}: it may or may not hold this run's export; a published export's commit message names this run`],
+      nextAction: `Look at ${EXPORT_BRANCH}, then report this to the tooling maintainers with this run's log`,
+      role: "operator",
+    });
+    return 1;
+  }
+}
+
+/** The steps of main, which reports whatever they throw. */
+async function publish({ cwd, env, gh, git, emit }) {
 
   const missing = REQUIRED_ENV.filter((name) => !env[name]);
   if (missing.length) {
@@ -174,23 +257,30 @@ export async function main({ cwd, env, gh, git, stdout = process.stdout }) {
   const ghClient = gh ?? createGh({ repo: env.GITHUB_REPOSITORY });
   const gitClient = git ?? createGit({ cwd });
   const runUrl = `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
-  const openPr = await findOpenExportPr(ghClient);
-  const decision = decidePublish({ openPr, replaceRevision: env.REPLACE_REVISION ?? "" });
-  const refused = (reason) => {
+  let openPr;
+  try {
+    openPr = await findOpenExportPr(ghClient);
+  } catch (error) {
+    if (!(error instanceof CommandError)) throw error;
     emit({
       outcome: "failed",
-      summary: reason,
-      nextAction: "Check the open Export pull request and dispatch again if a replacement is wanted",
-      role: "owner team",
+      summary: `The open pull requests could not be read from GitHub, so nothing was published. ${error.message}`,
+      nextAction: "Check that the import-export workflow's token may read pull requests, then dispatch the export again",
+      role: "repository administrator",
     });
     return 1;
+  }
+  const decision = decidePublish({ openPr, replaceRevision: env.REPLACE_REVISION ?? "" });
+  const refused = ({ reason, nextAction = "Check the open Export pull request and dispatch again if a replacement is wanted", role = "owner team" }) => {
+    emit({ outcome: "failed", summary: reason, nextAction, role });
+    return 1;
   };
-  if (decision.action === "refuse") return refused(decision.reason);
+  if (decision.action === "refuse") return refused(decision);
 
   const result = await publishExport({
     git: gitClient, cwd, workDir: `${env.RUNNER_TEMP}/export-publish`, defaultBranch: env.DEFAULT_BRANCH, decision, runUrl,
   });
-  if (!result.published) return refused(result.reason);
+  if (!result.published) return refused(result);
 
   if (decision.action === "stack") {
     // A push made with the workflow token starts no workflow runs, so import-gate would never check the
@@ -228,18 +318,20 @@ export async function main({ cwd, env, gh, git, stdout = process.stdout }) {
     } catch {
       // Without the sub-issue the body keeps its Closes placeholder for the owner team to fill.
     }
+    const closes = await closesExportIssue({ cwd, git: gitClient, defaultBranch: env.DEFAULT_BRANCH });
+    const staysOpen = closes ? "" : " Its body does not close the Export sub-issue, because the repository source has no approved export yet: the pull request for that source closes it.";
     const nextAction = fingerprint
       ? `Open the Export pull request with this link, which fills in its body, including the AI-Fingerprint footer: ${openExportPrUrl({
         serverUrl: env.GITHUB_SERVER_URL,
         repo: env.GITHUB_REPOSITORY,
         defaultBranch: env.DEFAULT_BRANCH,
         title: `Export ${result.revision.slice(0, 7)}`,
-        body: exportPrBody({ template: exportTemplate(cwd), exportIssue, revision: result.revision, fingerprint }),
+        body: exportPrBody({ template: exportTemplate(cwd), exportIssue, revision: result.revision, fingerprint, closes }),
       })}`
-      : "Open the Export pull request from import/export with the export template, and fill in its AI-Fingerprint footer";
+      : `Open the Export pull request from import/export with the export template, and fill in its AI-Fingerprint footer${closes ? "" : "; delete its Closes line"}`;
     emit({
       outcome: "succeeded",
-      summary: `Published the export ${result.revision} to ${EXPORT_BRANCH}.`,
+      summary: `Published the export ${result.revision} to ${EXPORT_BRANCH}.${fingerprint ? staysOpen : ""}`,
       outputs: [EXPORT_BRANCH, result.revision, ...(fingerprint ? [fingerprintLine(fingerprint)] : [])],
       nextAction,
       role: "owner team",

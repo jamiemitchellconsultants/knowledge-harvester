@@ -1,4 +1,5 @@
 // Recording that someone who knows the system confirmed a fact (B60, B62).
+import { pageLink } from "../lib/extract-page.mjs";
 import { quoted, textProblem } from "./wording.mjs";
 
 /** @typedef {import("./progress.mjs").RepositoryProgress} RepositoryProgress The saved export. */
@@ -14,11 +15,8 @@ const NOT_A_LINK = "the record needs an https link without user information, suc
 function linkOf(record) {
   const problem = textProblem(record, MOST_CHARACTERS);
   if (problem) return { refused: `record: ${problem}; ${NOT_A_LINK}` };
-  const text = record.trim();
-  if (!/^https:\/\/\S+$/i.test(text) || !URL.canParse(text)) return { refused: NOT_A_LINK };
-  const address = new URL(text);
-  if (address.username || address.password) return { refused: NOT_A_LINK };
-  return { link: address.href.replace(/[@()<>`]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase()) };
+  const link = pageLink(record.trim());
+  return link === null ? { refused: NOT_A_LINK } : { link };
 }
 
 /** Why a fact cannot be confirmed, or null. */

@@ -1,25 +1,36 @@
 // What reviewers need in an Export pull request (C9): the totals, placeholders, skipped attachments and
 // items not exported (B17), and for a replacement, what changed since the previous revision (B50).
 import { parseFrontMatter } from "../lib/front-matter.mjs";
+import { codeSpan, markdownText } from "../lib/safe-text.mjs";
 
 const list = (lines) => (lines.length ? lines.join("\n") : "None.");
+/** A value from the manifest or from a page, as text that Markdown does not act on. */
+const text = (value) => markdownText(String(value ?? ""));
+/** A web address as a Markdown autolink, or as a code span when it is not an http or https address. */
+const address = (url) => {
+  const encoded = String(url ?? "").replace(/[\s<>]/g, (c) => encodeURIComponent(c));
+  return /^https?:\/\/\S+$/.test(encoded) ? `<${encoded}>` : codeSpan(String(url ?? ""));
+};
+/** A repository path as the path part of a link, with each segment encoded, brackets included. */
+const linkPath = (path) => path.split("/").map((segment) => encodeURIComponent(segment).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)).join("/");
 
 /**
+ * Titles, macro names, file names and reasons come from Confluence, so they are written as text or as code spans, never as Markdown.
  * Renders what reviewers need to check in an Export pull request (B17): outcome totals (with blog posts and comments when there are any, B9), every placeholder with its page or comments file, every skipped attachment with its page, and every failed, excluded or unsupported item.
  * @param {import("../export/manifest.mjs").ExportManifestData} manifest The head manifest.
  * @returns {string} Markdown starting "### Export totals".
  */
 export function renderExportSummary(manifest) {
   const { totals, items } = manifest;
-  const where = (item) => (item.path ? `\`${item.path}\`` : `${item.id} ${item.title}`);
+  const where = (item) => (item.path ? codeSpan(String(item.path)) : `${text(item.id)} ${text(item.title)}`);
   // A placeholder in a comment carries its comments file (B9).
-  const placeholders = items.flatMap((item) => (item.placeholders ?? []).map((p) => `- ${p.file ? `\`${p.file}\`` : where(item)} line ${p.line}: ${p.macro}`));
+  const placeholders = items.flatMap((item) => (item.placeholders ?? []).map((p) => `- ${p.file ? codeSpan(String(p.file)) : where(item)} line ${text(p.line)}: ${text(p.macro)}`));
   const extras = totals.blogPosts.selected || totals.comments
     ? ` Blog posts exported: ${totals.blogPosts.exported} of ${totals.blogPosts.selected} selected. Comments exported: ${totals.comments}.` : "";
   const skipped = items.flatMap((item) => (item.attachments ?? [])
     .filter((a) => a.outcome === "attachment-skipped")
-    .map((a) => `- ${where(item)}: ${a.filename} (${a.bytes} bytes), kept in Confluence: ${a.url}`));
-  const notExported = items.filter((item) => item.outcome !== "exported").map((item) => `- ${item.id} ${item.title}: ${item.outcome}, ${item.reason}`);
+    .map((a) => `- ${where(item)}: ${codeSpan(String(a.filename))} (${text(a.bytes)} bytes), kept in Confluence: ${address(a.url)}`));
+  const notExported = items.filter((item) => item.outcome !== "exported").map((item) => `- ${text(item.id)} ${text(item.title)}: ${text(item.outcome)}, ${text(item.reason)}`);
   return [
     "### Export totals",
     ["| Outcome | Items |", "| --- | --- |", ...["exported", "failed", "excluded", "unsupported"].map((o) => `| ${o} | ${totals[o]} |`)].join("\n"),
@@ -97,7 +108,7 @@ const byPageId = (a, b) => {
 };
 
 /**
- * Renders the change overview between two export revisions (B50). Pages differing only in exportedAt are omitted.
+ * Renders the change overview between two export revisions (B50). Pages differing only in exportedAt are omitted. Page titles and section headings are written as text, never as Markdown.
  * @param {{git: import("../lib/git.mjs").Git, previous: string, replacement: string, repoUrl: string}} input The wrapper, both revisions and the repository's web URL.
  * @returns {Promise<string>} Markdown starting "### Changes since the previous export revision".
  */
@@ -121,12 +132,12 @@ export async function changeOverview({ git, previous, replacement, repoUrl }) {
     const { data, body } = parseFrontMatter((await git.show(revision, path)) ?? "");
     return { path, id: String(data.confluencePageId ?? ""), title: data.title ?? path, data, body };
   };
-  const label = (page) => `${page.title} (\`${page.id}\`)`;
+  const label = (page) => `${text(page.title)} (${codeSpan(page.id)})`;
 
   const addedLines = (await Promise.all(added.map((p) => describe(replacement, p)))).sort(byPageId)
-    .map((page) => `- ${label(page)}: [new copy](${repoUrl}/blob/${replacement}/${page.path})`);
+    .map((page) => `- ${label(page)}: [new copy](${repoUrl}/blob/${replacement}/${linkPath(page.path)})`);
   const removedLines = (await Promise.all(removed.map((p) => describe(previous, p)))).sort(byPageId)
-    .map((page) => `- ${label(page)}: [last published copy](${repoUrl}/blob/${previous}/${page.path})`);
+    .map((page) => `- ${label(page)}: [last published copy](${repoUrl}/blob/${previous}/${linkPath(page.path)})`);
 
   const contentChanges = [];
   const metadataChanges = [];
@@ -134,8 +145,8 @@ export async function changeOverview({ git, previous, replacement, repoUrl }) {
     const [before, after] = await Promise.all([describe(previous, path), describe(replacement, path)]);
     const keys = [...new Set([...Object.keys(before.data), ...Object.keys(after.data)])]
       .filter((key) => key !== "exportedAt" && JSON.stringify(before.data[key]) !== JSON.stringify(after.data[key]));
-    if (before.body !== after.body) contentChanges.push({ ...after, detail: changedSections(before.body, after.body).join(", ") });
-    else if (keys.length) metadataChanges.push({ ...after, detail: keys.join(", ") });
+    if (before.body !== after.body) contentChanges.push({ ...after, detail: changedSections(before.body, after.body).map(text).join(", ") });
+    else if (keys.length) metadataChanges.push({ ...after, detail: keys.map(text).join(", ") });
   }
   const detailLines = (pages) => pages.sort(byPageId).map((page) => `- ${label(page)}: ${page.detail}`);
 

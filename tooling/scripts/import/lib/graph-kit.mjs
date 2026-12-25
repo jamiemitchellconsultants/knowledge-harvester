@@ -58,6 +58,18 @@ function turtleFiles(cwd, relative) {
 }
 
 /**
+ * The Turtle files of the graph at a revision, as the kit's loadGraph reads them: every .ttl file under the graph root but the schema. Whatever one of them holds is part of the published graph, whichever file it is.
+ * @param {import("./git.mjs").Git} git The wrapper.
+ * @param {string} revision The commit.
+ * @param {string} root The graph root, such as docs/source-knowledge-graph.
+ * @returns {Promise<string[]>} Their repo-relative paths, sorted; empty when the root is not there.
+ */
+export async function graphFilesAt(git, revision, root) {
+  const listed = (await git.run("ls-tree", "-r", "-z", "--name-only", "--full-tree", revision, "--", root)).split("\0").filter(Boolean);
+  return listed.filter((path) => path.startsWith(`${root}/`) && path.endsWith(".ttl") && path !== `${root}/${SCHEMA_FILE}`).sort();
+}
+
+/**
  * Finds the file that holds the graph's one kit:SourceKnowledgeGraph block.
  * @param {{cwd: string, root: string, kit: Awaited<ReturnType<typeof loadGraphKit>>}} input The checkout, the graph root and the loaded kit.
  * @returns {{path: string, graph: {namespace: string, blocks: import("../graph/writer.mjs").GraphBlock[]}}} Its path and parsed content.

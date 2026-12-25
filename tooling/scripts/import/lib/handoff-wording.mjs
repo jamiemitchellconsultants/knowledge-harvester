@@ -14,5 +14,7 @@ export const VOCABULARY_APPROVAL_SCOPE = "Approval of this pull request accepts 
 export const VOCABULARY_FACTS_NOTE = "Where a term rests on a fact from the source repository, the fact is evidence of what that repository contains, not of what anyone should use.";
 /** Added after the Graph approval scope when an accepted claim rests on a fact. */
 export const GRAPH_FACTS_NOTE = "Where a claim rests on a fact from the source repository, it says what that repository contains or declares, not what anyone should use.";
+/** The standard wording of what a Join approval covers, as the Join template states it. */
+export const JOIN_APPROVAL_SCOPE = "Approval of this pull request publishes `.division-ontology.json`, so each target division can read this repository's Turtle ontology in the group's namespace once a repository administrator has completed the route for that division.";
 /** The approval scope stated in every Graph pull request. */
 export const GRAPH_APPROVAL_SCOPE = "Approval of this pull request accepts each listed claim as supported by its cited exported lines at the named Export revision, with the confidence and limitations recorded in import/decisions/graph.json. Held claims, including claims held because their conditions cannot be represented in the source graph, are not part of the graph.";

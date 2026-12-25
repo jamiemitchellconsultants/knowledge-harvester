@@ -3,11 +3,12 @@ import { GROUP_CONFIG_FILE, parseGroupConfig, selectionKey, sourcesOf } from "..
 
 /**
  * Fails a pull request that changes confluence.selection or confluence.include once Export is done (B11).
- * A group whose base config has no Confluence source has no selection to fix yet (B63).
- * @param {{exportDone: boolean, baseConfigText: string|null, headConfigText: string|null}} input Whether the Export sub-issue is done, and the config text at base and head.
+ * The head is compared with the config that the pull request began from. Compared with the base branch, a branch that is behind a selection change would be failed for a change it never made, although merging it would not undo that change.
+ * A group whose config had no Confluence source when the pull request began has no selection to fix yet (B63).
+ * @param {{exportDone: boolean, startConfigText: string|null, headConfigText: string|null}} input Whether the Export sub-issue is done, and the config text at the merge base and at the head.
  * @returns {string[]} Problems.
  */
-export function checkFixedSelection({ exportDone, baseConfigText, headConfigText }) {
+export function checkFixedSelection({ exportDone, startConfigText, headConfigText }) {
   if (!exportDone) return [];
   if (headConfigText === null || headConfigText === undefined) return [`${GROUP_CONFIG_FILE} is missing at the head commit.`];
   let head;
@@ -16,13 +17,13 @@ export function checkFixedSelection({ exportDone, baseConfigText, headConfigText
   } catch (error) {
     return [`${GROUP_CONFIG_FILE} does not parse at the head commit: ${error.message}`];
   }
-  let base;
+  let start;
   try {
-    base = parseGroupConfig(baseConfigText ?? "");
+    start = parseGroupConfig(startConfigText ?? "");
   } catch {
     return [];
   }
-  if (!sourcesOf(base).includes("confluence")) return [];
-  if (selectionKey(base) === selectionKey(head)) return [];
+  if (!sourcesOf(start).includes("confluence")) return [];
+  if (selectionKey(start) === selectionKey(head)) return [];
   return [`The selection is fixed after export: this pull request changes confluence.selection or confluence.include in ${GROUP_CONFIG_FILE}.`];
 }

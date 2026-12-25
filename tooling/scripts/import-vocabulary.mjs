@@ -3,7 +3,7 @@
 // the preconditions before reading content/, offers and steers TermProposals, records ambiguities and
 // questions, and saves the ExtractionProgress after every change so a new session resumes from disk.
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createGh } from "./import/lib/gh.mjs";
 import { createGit } from "./import/lib/git.mjs";
 import { isDivisionDerived, loadGroupConfig, sourcesOf } from "./import/lib/group-config.mjs";
@@ -166,6 +166,7 @@ async function catchUp({ cwd, config, progress, extract }) {
  * - graph-plan --value planned|skipped: records the owner team's Graph decision in confluence-import.json when Graph is offered (B84); it needs no preflight
  * - publish: writes and validates the vocabulary, then opens the Vocabulary pull request (B67, B68)
  *
+ * A --file path is read from the group checkout, unless it is absolute.
  * Local mode ("localMode": true in confluence-import.json, never a fallback) runs every command without gh: divisions are local checkouts, the Export precondition is each source's export commit in HEAD's history, and publish commits import/vocabulary without pushing or opening a pull request. A later round, such as one for a late-found page, runs on import/vocabulary, where the earlier round's progress is.
  * Every command except namespace-check, graph-plan and preflight first runs the preflight and stops with exit 2 before reading content/ when it fails (B19). Each state-changing command saves progress before printing its JSON result (Q5). With a repository export, a command first brings the record up to the export in the checkout, and returns the terms that it affects (B35, B65).
  * @param {{argv: string[], cwd: string, env: Record<string, string|undefined>, gh?: import("./import/lib/gh.mjs").Gh, stdout?: {write(t: string): unknown}}} options Context.
@@ -184,7 +185,7 @@ export async function main({ argv, cwd, env, gh, stdout = process.stdout }) {
   const readJson = (name) => {
     const path = required(name);
     try {
-      return JSON.parse(readFileSync(join(cwd, path), "utf8"));
+      return JSON.parse(readFileSync(resolve(cwd, path), "utf8"));
     } catch (error) {
       throw new InputError(`${path} is not readable JSON: ${error.message}`);
     }

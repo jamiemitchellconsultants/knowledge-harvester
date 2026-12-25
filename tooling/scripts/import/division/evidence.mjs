@@ -27,7 +27,7 @@ const statusToken = (iri) => (iri ? localName(iri).toLowerCase().replace(/[^a-z0
  * What the source's records say about each evidence file (ADR 0017): its content id and line count, the roles it has, its EvidenceKind (the weakest of its roles' kinds, B21), and its decision status when a decision record cites it.
  * A selected document counts as reviewed-architecture only when it is evidence of a decision record whose node's design status has the local name "accepted", ignoring case; otherwise as code (B20).
  * @param {import("./projection.mjs").UsageSource} source The source.
- * @returns {{paths: Map<string, {contentId: string, lines: number, roles: string[], evidenceKind: string, decisionStatus: string|null}>, mixedRoles: {path: string, roles: string[]}[]} | {refused: string}} Paths in code point order, and those whose roles give different kinds; refused when two entries for one path give different content ids or line counts.
+ * @returns {{paths: Map<string, {contentId: string, lines: number, roles: string[], evidenceKind: string, decisionStatus: string|null}>, mixedRoles: {path: string, roles: string[]}[]} | {refused: string}} Paths in code point order, and those whose roles give different kinds, which one role can do: a selected document is reviewed architecture under an accepted decision and code otherwise; refused when two entries for one path give different content ids or line counts.
  */
 export function pathFacts(source) {
   const nodes = new Map(source.nodes.map((node) => [node.iri, node]));

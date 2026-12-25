@@ -51,6 +51,22 @@ export function readOptions(args, cwd) {
   return { option, required, flag: (name) => args.includes(name), json };
 }
 
+/** The next action after a stop whose cause the report names. */
+const PUT_RIGHT = "Put right what is named above, then run the command again.";
+/** The next action after a stop whose cause is not known. */
+const CHECK_FIRST = "Run node scripts/repository-export.mjs preflight to check the settings and your access, then run the command again.";
+
+/**
+ * The report for a command that stopped (B49): on what the caller gave it, on the state of the run, or because it could not complete.
+ * @param {string|null} cause What stopped it, in words that are safe to print, with or without a closing full stop; or null when nothing may be shown.
+ * @param {{named?: boolean}} [options] named is true when the cause says what to put right (default), and false when it only describes a failure, such as a system error.
+ * @returns {import("../lib/stage-report.mjs").StageReport} Outcome failed, with the owner team's next action: to put right what is named, or otherwise to run preflight.
+ */
+export function stopReport(cause, { named = true } = {}) {
+  const summary = cause === null ? "Could not complete the command." : /[.!?]$/.test(cause) ? cause : `${cause}.`;
+  return createStageReport({ stage: "Repository export", outcome: "failed", summary, nextAction: cause !== null && named ? PUT_RIGHT : CHECK_FIRST, role: "owner team" });
+}
+
 /**
  * The report for settings that stop the export (B5).
  * @param {string[]} missing From missingRepositoryPreconditions.

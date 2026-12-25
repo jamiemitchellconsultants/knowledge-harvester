@@ -13,7 +13,7 @@ const namesRepository = (config) => Boolean(config) && sourcesOf(config).include
  * - Once the first export has merged, the address never changes and the repository section never goes, in any pull request.
  * - Once it has merged, the revision and the path rules change only in a repository Export pull request.
  * - A repository Export pull request's manifest has the address, revision name and rules of the group config at its head.
- * @param {{base: GroupConfig|null, head: GroupConfig|null, published: boolean, manifest: RepositoryManifest|null}} input The configs at the merge base and at the head; whether the merge base has an extract; and the head's manifest for a repository Export pull request, otherwise null.
+ * @param {{base: GroupConfig|null, head: GroupConfig|null, published: boolean, manifest: RepositoryManifest|null}} input The configs at the merge base and at the head; whether the base branch has an extract, which says that the first export has merged; and the head's manifest for a repository Export pull request, otherwise null.
  * @returns {string[]} Problems.
  */
 export function checkRepositorySettings({ base, head, published, manifest }) {

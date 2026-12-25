@@ -11,7 +11,7 @@ import { runExport } from "./import/export/run-export.mjs";
 /**
  * Exporter entry point. It checks the preconditions, then runs the export and emits its stage report.
  * @param {{cwd: string, env: Record<string, string|undefined>, stdout?: {write(t: string): unknown}, fetch?: typeof fetch, sleep?: (ms: number) => Promise<void>, now?: () => Date}} options Injectable process context.
- * @returns {Promise<number>} The exit code: 0 completed; 1 the run failed (a selection gap, a manifest that does not reconcile or a changed page version); 2 it could not run (invalid config, a missing precondition or a missing secret), in which case it makes no request. A loopback site with auth "none" needs no secret.
+ * @returns {Promise<number>} The exit code: 0 completed; 1 the run failed (a selection gap, a manifest that does not reconcile, a page that changed or could not be read again, or an error the export did not expect, each with a stage report); 2 it could not run (invalid config, a missing precondition or a missing secret), in which case it makes no request. A loopback site with auth "none" needs no secret.
  */
 export async function main({ cwd, env, stdout = process.stdout, fetch = globalThis.fetch, sleep, now }) {
   const emit = (fields) => emitStageReport(createStageReport({ stage: "Export", ...fields }), { stdout, env });
@@ -65,7 +65,18 @@ export async function main({ cwd, env, stdout = process.stdout, fetch = globalTh
     ...(sleep ? { sleep } : {}),
   });
 
-  const result = await runExport({ cwd, config, client, ...(now ? { now } : {}) });
+  let result;
+  try {
+    result = await runExport({ cwd, config, client, ...(now ? { now } : {}) });
+  } catch (error) {
+    emit({
+      outcome: "failed",
+      summary: `The export stopped before it finished, so nothing will be published: ${error.message}`,
+      nextAction: "Dispatch the export again; if it stops the same way, report it to the tooling maintainers with this run's log",
+      role: "operator",
+    });
+    return 1;
+  }
   emitStageReport(result.report, { stdout, env });
   return result.status === "completed" ? 0 : 1;
 }

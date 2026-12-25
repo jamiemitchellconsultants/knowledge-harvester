@@ -3,7 +3,7 @@
 // the preconditions before reading content/, offers and steers GraphClaims, records conflicts, relationship
 // proposals and questions, and saves the Graph ExtractionProgress after every change so a new session resumes.
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createGh } from "./import/lib/gh.mjs";
 import { createGit } from "./import/lib/git.mjs";
 import { isDivisionDerived, loadGroupConfig, sourcesOf } from "./import/lib/group-config.mjs";
@@ -83,6 +83,7 @@ function lineCounter(cwd) {
  * - close-skipped: closes the Graph sub-issue as not planned when graph is "skipped" (B25); it needs no preflight
  * - publish: writes the source graph, the decisions and the progress, runs the kit's check, commits the source and then the generated view, and opens the Graph pull request (B30); exit 0 when published, 2 otherwise
  *
+ * A --file path is read from the group checkout, unless it is absolute.
  * Every command except close-skipped and preflight first runs the preflight and stops with exit 2 before reading content/ when it fails (B26). Each state-changing command saves progress before printing its JSON result (Q5). In a group with a source repository, the pages of its export are offered by fact (B23), and input with a suspected secret is refused (B28). A command first brings the record up to the export in the checkout, and returns the claims that it affects (B35).
  * @param {{argv: string[], cwd: string, env: Record<string, string|undefined>, gh?: object, loadMasterList?: Function, stdout?: {write(t: string): unknown}}} options Context; loadMasterList is injectable for tests.
  * @returns {Promise<number>} 0 done, 1 refused or invalid input, 2 preconditions failed or an error.
@@ -101,7 +102,7 @@ export async function main({ argv, cwd, env, gh, loadMasterList = defaultLoadMas
   const readJson = (name) => {
     const path = required(name);
     try {
-      return JSON.parse(readFileSync(join(cwd, path), "utf8"));
+      return JSON.parse(readFileSync(resolve(cwd, path), "utf8"));
     } catch (error) {
       throw new InputError(`${path} is not readable JSON: ${error.message}`);
     }

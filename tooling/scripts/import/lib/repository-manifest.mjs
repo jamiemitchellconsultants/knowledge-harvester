@@ -175,7 +175,7 @@ function ruleProblems({ path, outcome, reason }, { rules, ontology }) {
   return selection.excluded ? [`${name} is ${outcome}, but a path rule excludes it`] : [];
 }
 
-/** What a division extract may not have (ADR 0017, B62): path rules, unmatched areas, outcomes other than exported, unused and excluded, and an excluded path with an EvidenceKind or an encoding. */
+/** What a division extract may not have (ADR 0017, B66): path rules, unmatched areas, outcomes other than exported, unused and excluded, and an excluded path with an EvidenceKind or an encoding. */
 function divisionProblems({ rules, unmatched, paths }) {
   const problems = [];
   if (rules.length) problems.push("a division extract has no path rules");
@@ -192,7 +192,7 @@ const outOfOrder = (names) => names.some((name, index) => index > 0 && name < na
 
 /**
  * Checks the accounting (B13, B53): paths sorted and unique; each outcome known; a reason for every outcome but exported; a reviewed line count, kind, encoding and content id for exported and unused; totals that equal the entries; unmatched areas that add up; evidenceNotFound that agrees with the paths; an ontology path that is in the paths; a topic version that is positive, and a scanner version of 0 or more, since 0 marks the reduced rules of an acceptance run; and nextFact of at least 1. It also checks that the outcomes fit the path rules, and that an InternalOntology in the usual place that was read is recorded.
- * With accounting "division" (plan decision, ADR 0017): an exported or unused path needs a line count, kind and content id but no encoding; the rules and unmatched areas must be empty; outcomes are only exported, unused and excluded, and excluded needs a reason and has no EvidenceKind (B62); and no path is checked against path rules.
+ * With accounting "division" (plan decision, ADR 0017): an exported or unused path needs a line count, kind and content id but no encoding; the rules and unmatched areas must be empty; outcomes are only exported, unused and excluded, and excluded needs a reason and has no EvidenceKind (B66); and no path is checked against path rules.
  * @param {RepositoryManifest} manifest The manifest, as parseRepositoryManifest accepts it, which has already checked each outcome, version and number.
  * @param {{accounting?: "repository"|"division"}} [options] Which accounting applies; default "repository".
  * @returns {string[]} Problems; empty when it adds up.

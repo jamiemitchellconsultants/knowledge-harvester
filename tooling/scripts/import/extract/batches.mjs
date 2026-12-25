@@ -110,10 +110,11 @@ export function markPagesDone(progress, paths, manifest, extract = null) {
 /**
  * How many pages a session covers and how many are done, across both sources.
  * @param {{evidence: Evidence, progress: import("./progress.mjs").ExtractionProgressData}} input The evidence and the record.
- * @returns {{done: number, total: number}} The counts; an ExtractPage is done when every current fact is.
+ * @returns {{done: number, total: number}} The counts; an ExtractPage is done when every current fact is. A page in the record that the current export no longer holds, because a later export renamed, removed or failed it, is not counted as done.
  */
 export function pageCounts({ evidence: { manifest, extract }, progress }) {
   const factsDone = new Set(progress.factsDone), pages = extractPages(extract);
   const finished = pages.filter(({ current }) => current.every((id) => factsDone.has(id))).length;
-  return { done: progress.pagesDone.length + finished, total: pageGaps(manifest).size + pages.length };
+  const exported = new Set(exportedItems(manifest).map((item) => item.path));
+  return { done: progress.pagesDone.filter((path) => exported.has(path)).length + finished, total: pageGaps(manifest).size + pages.length };
 }

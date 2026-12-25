@@ -30,7 +30,7 @@ On your machine:
 
 Settle these for each group before you start:
 
-- An empty GitHub repository in an organisation. It must have no branch at all, so create it without a README. Set-up protects the default branch. GitHub's Free plan allows that only in a public repository.
+- An empty GitHub repository in an organisation. It must have no branch at all, so create it without a README. Set-up protects the default branch. GitHub's Free plan allows that only in a public repository, and `preflight` stops if the plan does not allow it.
 - An owner team in the same organisation, written `org/team-slug`. Give it at least two members, because nobody can approve their own pull request.
 - The sign-off: a reference to the decision that allows this content to be copied into the group repository, where all its readers can see it.
 - What the group exports from. The table under [Set up a new group](#set-up-a-new-group) shows what each choice needs.
@@ -163,7 +163,7 @@ KIT="<path to your ontology-kit clone, for the full scope only>"
    gh secret set CONFLUENCE_TOKEN --repo "$REPO"
    ```
 
-2. **Run preflight.** It checks the inputs, the repository, the team and the secret's name. It changes nothing.
+2. **Run preflight.** It checks the inputs, the repository, whether its default branch can be protected, the team and the secret's name. It changes nothing.
 
    ```bash
    node "$HARVESTER/bootstrap/confluence-import.mjs" preflight --inputs "$INPUTS"
@@ -230,15 +230,15 @@ KIT="<path to your ontology-kit clone, for the full scope only>"
    node "$HARVESTER/bootstrap/confluence-import.mjs" check --repo "$REPO" --inputs "$INPUTS" --checkout "$CHECKOUT"
    ```
 
-   Follow each recovery step it lists, then run it again, until it reports `succeeded`. [Bootstrap recovery](#bootstrap-recovery) explains each one. A `division` group with a scope other than `full` never gets there: it always lists the sub-issues of the phases it does not have. When those are the only items left, the group is ready.
+   Follow each recovery step it lists, then run it again, until it reports `succeeded`. [Bootstrap recovery](#bootstrap-recovery) explains each one.
 
 9. **Hand over.** Give the owner team the [user guide](user-guide.md).
 
-If the default branch is not `main`, add `--branch <name>` to `settings` and `check`.
+If the default branch is not `main`, add `--branch <name>` to `preflight`, `settings` and `check`.
 
 ## Add a source to an existing group
 
-You can add one source at a time. The group's pages, vocabulary, graph and finished phases stay as they are. You cannot remove a source later.
+A group holds at most two sources, so there is only ever one to add. The group's pages, vocabulary, graph and finished phases stay as they are. You cannot remove a source later.
 
 | The group has | You can add | Option | `exportSource` becomes |
 | --- | --- | --- | --- |
@@ -312,7 +312,7 @@ Any other combination needs a new group.
 
 ## Upgrade the tooling
 
-Upgrade when a new release has something the group needs, or to add phases. An upgrade replaces only the files that the tooling owns, which `import/tooling.json` lists. It leaves the content, vocabulary and graph alone. It changes other files in three cases only:
+Upgrade when a new release has something the group needs, or to add phases. An upgrade replaces only the files that the tooling owns, which `import/tooling.json` lists. It leaves the content, vocabulary and graph alone. It deletes a listed file only at a path that the tooling installs to, so a wrong entry in that list costs the group nothing. It changes other files in three cases only:
 
 - It adds `READING.md`, the reader's note, to `ignorePaths` in `ontology.config.json` if it is not there.
 - When you [add a source](#add-a-source-to-an-existing-group), it changes `confluence-import.json`.
@@ -326,7 +326,12 @@ Upgrade when a new release has something the group needs, or to add phases. An u
    git -C "$CHECKOUT" pull
    ```
 
-2. Show the plan. Tooling files that someone edited in the group come first, because the upgrade will replace them.
+2. Show the plan. Read the first sections before you go on, because they name what the upgrade will replace:
+
+   - **Locally edited tooling files that will be replaced.** Someone in the group edited a tooling file.
+   - **Files of the group's own that will be replaced, because the tooling now ships these paths.** The group has a file of its own where the new release puts one, such as a pull request template or `READING.md`. If the group wants to keep it, the owner team moves it to another path by pull request first. Then update the clone and show the plan again.
+
+   The plan can end with **Listed in import/tooling.json but not tooling files**. Those paths are in the list by mistake. The upgrade leaves the files as they are and takes the paths off the list.
 
    ```bash
    node "$HARVESTER/bootstrap/confluence-import.mjs" upgrade --checkout "$CHECKOUT" --dry-run
@@ -343,6 +348,8 @@ Upgrade when a new release has something the group needs, or to add phases. An u
    ```bash
    node "$HARVESTER/bootstrap/confluence-import.mjs" upgrade --checkout "$CHECKOUT" --scope full --kit "$KIT"
    ```
+
+   The command pushes the branch `import/tooling-upgrade`. If an earlier upgrade left that branch on GitHub and its pull request is merged, the push replaces it. If the command stops with `The upgrade was not pushed`, it has put the clone back as it was: put right what the message names, then run the command again.
 
 4. Open a pull request from `import/tooling-upgrade`, and have the owner team review and merge it.
 
@@ -385,11 +392,11 @@ Most commands end with a report in the same form: the stage and its outcome, wha
 | `label …` | A label is missing | Run `settings` again. |
 | `rebase merges disallowed` | The repository allows rebase merges | Run `settings` again. |
 | `branch protection with import-gate and code-owner review on …` | The default branch is not protected, or a rule is missing | Run `settings` again. |
+| The same, with `(cannot be read: …)` | GitHub refuses to show the protection, for the reason given. The usual one is a private repository on the Free plan. | Put the reason right: for the Free plan, make the repository public or move its owner to a paid plan. Then run `settings` again. |
 | `stale approvals dismissed on …` | An approval would survive new commits | Run `settings` again. |
 | `owner team … with write access` | The team cannot write, so its approvals do not count | Run `settings` again. |
 | `secret …` | An Actions secret is missing. Only its name is checked, never its value. | Add it under Settings → Secrets and variables → Actions. |
 | `tracking issue`, or `sub-issue for …` | An issue is missing | Run `issues` again. It creates only what is missing. |
-| `sub-issue for …` that stays after `issues`, in a `division` group | The group does not have that phase | Nothing. See step 8 of [Set up a new group](#set-up-a-new-group). |
 | `import/tooling.json` | The list of installed files is missing or cannot be read | [Restore it by pull request](#restore-a-file-by-pull-request). `upgrade` cannot run without it. |
 | `tooling file …` | An installed file is missing | Follow [Restore a tooling file](#restore-a-tooling-file). |
 | `a valid confluence-import.json` | The settings file is missing or has a mistake | Correct it by pull request, or [restore it](#restore-a-file-by-pull-request). |
@@ -518,7 +525,12 @@ Update your clone and run `check` again. The next pull request is checked as usu
 | `… cannot be added: …` | The message says why. A group that has a repository export cannot take division evidence, or the reverse: set up a new group. |
 | `confluence-import.json has changes that are not committed`, when you add a source | Commit or undo them in the group's clone, then run `upgrade` again. |
 | `an upgrade cannot narrow the delivery scope` | Leave out `--scope`, or name the present scope or a wider one. |
-| `upgrade` cannot push `import/tooling-upgrade` | An earlier upgrade left that branch on GitHub. If its pull request is merged or closed, delete the branch with `git -C "$CHECKOUT" push origin --delete import/tooling-upgrade`. Switch back to the updated default branch, then run `upgrade` again. |
+| `Files of the group's own that will be replaced …` in the plan | The group has its own file at a path that the new release ships. To keep it, have the owner team move it by pull request before you run `upgrade`. After an upgrade that replaced it, the old content is still on the default branch until the upgrade's pull request merges. |
+| `Listed in import/tooling.json but not tooling files …` in the plan | The list names paths that the tooling does not own. Nothing to do: the upgrade leaves those files alone and corrects the list. If the tooling files are otherwise up to date, the upgrade's pull request changes only `import/tooling.json`. |
+| `The upgrade was not pushed: …` | The commit or the push failed, and the message gives git's reason. The group's clone is back as it was, on the branch it started on. Put the reason right, then run `upgrade` again. |
+| `origin already has import/tooling-upgrade, and it holds changes that this checkout does not` | An earlier upgrade's branch is on GitHub, and its changes are not in the clone. Nothing was written. Merge or close that branch's pull request. Update the clone to the newest default branch, then run `upgrade` again. If the message comes back, delete the branch with `git -C "$CHECKOUT" push origin --delete import/tooling-upgrade`, then run `upgrade` again. |
+| `… not committed, so an earlier upgrade stopped before its commit` | An upgrade was interrupted, and its files are in the clone. Set them aside with `git -C "$CHECKOUT" stash --include-untracked`. Switch to the newest default branch, then run `upgrade` again. |
+| `The checkout is on import/tooling-upgrade, and origin does not have its latest commit` | An earlier upgrade was committed and not pushed. Switch to the newest default branch, then run `upgrade` again. |
 
 ### The Confluence export
 
@@ -528,6 +540,14 @@ Update your clone and run `check` again. The next pull request is checked as usu
 | `The export cannot start: the Actions secret …` | Add the secret. |
 | `The selection could not be fully resolved` | A space, page or query could not be read. Check its key or id, and the service account's access. |
 | `… changed during the export` | Someone edited a page. Ask the Confluence administrators to stop edits, then run the workflow again. |
+| `… could not be read again, so the freeze was not verified` | A page was deleted or restricted during the run, or Confluence kept failing. Check that the pages named still exist and that the service account can read them. Then run the workflow again. |
+| `The export stopped before it finished …` | An error that the export did not expect. Run the workflow again. If it stops the same way, report it with the run's log. |
+| `The open pull requests could not be read from GitHub, so nothing was published` | The workflow's token cannot read pull requests, or GitHub did not answer. Check the workflow's permissions, then run it again. |
+| `The default branch … could not be fetched from origin, so nothing was published` | The workflow cannot read the repository. Check its access, then run it again. |
+| `The push to import/export was rejected, so nothing was published` | No Export pull request is open, and GitHub refused the push. A repository administrator checks the workflow's permission to write contents, and any branch protection or repository rule that covers `import/export`. Then run the workflow again. |
+| `The push to import/export was rejected: the branch moved during the run` | The Export pull request got a new revision while the run was going. Run the workflow again with `replace-revision` set to the pull request's current head, if a replacement is still wanted. |
+| `The export is the same as …, so there was nothing to publish` | The run exported what is already there. Nothing is needed, unless a different export was expected. In that case check the selection and run the workflow again. |
+| `Publishing stopped on an error it did not expect` | Look at `import/export`: a published export's commit names its run. Report the error with the run's log. |
 | The workflow reached its time limit of six hours | Nothing was published. Run it again. If it happens again, choose a smaller selection for the group. |
 | `Export pull request … is open` | To replace the export under review, see [Replace an export under review](user-guide.md#replace-an-export-under-review). |
 
@@ -567,6 +587,8 @@ A failed run publishes nothing. The `import/export` branch keeps the last good r
 | What you see | What to do |
 | --- | --- |
 | `The kit's check failed, so nothing was committed: …` | The ontology kit refused the graph, and no pull request was opened. The lines under "Affected" say why. The owner team corrects the claims with the `import-graph` skill, then publishes again. Do not edit the graph's files by hand. |
+| `The view of the graph could not be rendered …` or `The rendered view of the graph failed the kit's check …` | The claims passed the kit's check, and the view did not follow. When the report says that nothing was committed, correct the graph and publish again. When it says that the accepted claims are committed on `import/graph`, publish again from that branch. |
+| `Nothing changed since the last round, so nothing was committed …` | A vocabulary publish found the terms as they were published. Nothing is needed. To change the vocabulary, steer the terms with the `import-vocabulary` skill first. |
 
 ### The `import-gate` check
 
@@ -575,16 +597,24 @@ Its summary on the pull request names each problem.
 | What it says | What to do |
 | --- | --- |
 | `Failed item …` | A page or attachment could not be exported. Correct it in Confluence if needed, then replace the export. |
-| `expectedPageCount is not set` | Set it in `confluence-import.json`. |
-| `Exported pages: …; expected …` | Correct `expectedPageCount`. Or accept the difference: add the `count-acknowledged` label, and explain it under "Count difference" in the pull request, naming the export revision. |
+| `Attachment … is recorded as copied to …, but the export does not hold that file` | The manifest lists a copied attachment that the commit does not hold. Do not add the file by hand. Replace the export. |
+| `expectedPageCount is not set` | Set it in `confluence-import.json` with a pull request of its own, and merge that first. The check reads the count from the default branch, not from the Export pull request. |
+| `Exported pages: …; expected …` | Correct `expectedPageCount` with a pull request of its own, and merge that first. Or accept the difference: add the `count-acknowledged` label, and explain it under "Count difference" in the pull request, naming the export revision. |
+| `This pull request changes confluence.expectedPageCount …` | Take that change out of the Export pull request. Set the count with a pull request of its own, and merge that first. |
+| `Manifest: totals.… is …, but the items give …` | The totals in `content/manifest.json` do not match its list of items. Do not edit the file by hand. Replace the export. |
 | `… needs the … phase to be complete first` | Merge the earlier phase first. The `gate-override` label lets a phase through early. Use it rarely, and say why in the pull request. |
 | `The … phase is deferred` | The group does not have this phase. Widen the scope with an upgrade. No label helps. |
-| `The selection is fixed after export` | Put `confluence.selection` and `confluence.include` back. A different selection needs a new group. |
+| `This pull request closes more than one phase sub-issue …` | Keep the "Closes" line for the phase that the pull request delivers, and delete the others from its text. Open a separate pull request for each other phase. No label helps. |
+| `The selection is fixed after export` | Put `confluence.selection` and `confluence.include` back. A different selection needs a new group. The check looks only at what the pull request itself changes, so a branch that is behind the default branch does not fail for it. |
 | `… only an Export pull request may change content/_repository/` | Undo the change. Only the export's own commands may write there. |
-| `… only a repository Export pull request may change the path rules or the revision` | Put them back. The owner team changes them as part of a new export. |
+| `… only a repository Export pull request may change the path rules or the revision` | Put them back. The owner team changes them as part of a new export. This also applies to a branch that was made before the first export merged. |
+| `… the source repository's address cannot change once its export is approved` | Put the address back. Another system's evidence goes in a new group. |
 | `… divisionEvidence changes only in a division Export pull request` | Put it back, and make the change with the division export. |
-| `… would close the Export sub-issue …` | The group's other source is not exported yet, or must be the one to close it. Delete the "Closes" line from the pull request's text. |
-| `… cites division evidence` | A term or graph statement rests on division facts. Remove that citation. |
+| `… would close the Export sub-issue …` | The group's other source is not exported yet, or must be the one to close it. Delete the "Closes" line from the pull request's text. The link that a Confluence export run prepares already leaves the line out while the repository source has no approved export. |
+| `… cites division evidence` | A term or graph statement rests on division facts, in its record or in a file of the graph. Remove that citation. |
+| `… was changed in import/graph-progress.json, but an Export pull request decides no claim` | An Export pull request changed, added or removed an accepted graph statement. Undo that change. The owner team decides statements with the `import-graph` skill. |
+| `Claim … in … uses …, which is not on the primary division's RelationshipMasterList` | A file of the graph other than the import's own holds a statement, and the check reads every Turtle file under the graph's folder. Remove the statement, or use a relationship on the division's list. |
+| `… holds a statement right after a prefix line` | In the vocabulary's Turtle file, put an empty line between the prefix lines and the first statement. Otherwise the ontology kit does not read that statement. |
 | `… is declared by the group, but the source's own ontology defines it` | The owner team runs Vocabulary and reuses the source's term, renames its own or drops it. |
 | `import-gate: pull request … has moved` | A newer commit has its own check. Nothing to do. |
 

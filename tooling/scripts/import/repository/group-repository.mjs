@@ -63,7 +63,20 @@ export async function localBranchProblem(git) {
 }
 
 /**
- * What the group's default branch holds. It fetches the branch first, and goes by the last known one when it cannot; publishing checks again. In local mode it is what HEAD holds, and no remote is asked.
+ * The group repository's default branch as the remote names it now. Git does not move a clone's origin/HEAD when the default branch is renamed, so the remote is asked first.
+ * @param {Git} git The wrapper.
+ * @returns {Promise<string>} The branch name: the remote's, or, when the remote cannot be asked, the one the clone last knew (main when it knows none).
+ */
+export async function remoteDefaultBranch(git) {
+  const listed = await git.run("ls-remote", "--symref", "origin", "HEAD").catch(() => "");
+  const named = /^ref: refs\/heads\/(\S+)\s+HEAD$/m.exec(listed);
+  if (named) return named[1];
+  const known = await git.run("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").catch(() => "origin/main");
+  return known.slice("origin/".length);
+}
+
+/**
+ * What the group's default branch holds, where the default branch is the one remoteDefaultBranch gives. It fetches the branch first, and goes by the last known one when it cannot; publishing checks again. In local mode it is what HEAD holds, and no remote is asked.
  * @param {string} cwd The group checkout. A folder that is no checkout, or has no remote, has nothing published.
  * @param {{local?: boolean}} [options] local is true in local mode (default false).
  * @returns {Promise<Published>} The published work.
@@ -75,8 +88,8 @@ export async function readPublished(cwd, { local = false } = {}) {
     const current = await git.run("rev-parse", "--verify", "--quiet", "HEAD^{commit}").catch(() => null);
     return current ? publishedAt(git, current) : { extract: null, tree: null };
   }
-  const head = await git.run("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").catch(() => "origin/main");
-  await fetchBranch(git, head.slice("origin/".length)).catch(() => {});
+  const branch = await remoteDefaultBranch(git), head = `origin/${branch}`;
+  await fetchBranch(git, branch).catch(() => {});
   const commit = await git.run("rev-parse", "--verify", "--quiet", `${head}^{commit}`).catch(() => null);
   return commit ? publishedAt(git, commit) : { extract: null, tree: null };
 }

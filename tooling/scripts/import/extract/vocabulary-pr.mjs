@@ -59,10 +59,10 @@ function meaningText(decision, definitions) {
   return `reused from ${address}, which keeps its only definition.`;
 }
 
-/** A term's definition in the body. One drawn from a fact may repeat the source's words, so GitHub must read nothing in it as a mention or a closing keyword. */
+/** A term's definition in the body, as a code span. It repeats a page's or the owner team's words, so GitHub must read nothing in it as a mention, a closing keyword or a heading. */
 function definitionText(decision, definitions) {
   const text = definitions[decision.term] ?? "";
-  return text && restsOnFact(decision) ? codeSpan(text) : text;
+  return text && codeSpan(text);
 }
 
 // GitHub refuses a body of more than 65,536 characters.
@@ -86,7 +86,7 @@ function shortList(decisions, definitions, { terms, characters }) {
 }
 
 /**
- * The Vocabulary pull request body (B67): the phase marker, the closing line (left out when there is no sub-issue, as in local mode), the export revision, one line per term with its definition, or the address of the source's term it reuses, and its supporting pages linked at the export revision, and the approval scope, with VOCABULARY_FACTS_NOTE when a term rests on a fact. Terms that the team removed, and terms that still wait for review, have a section each when there are any (B36). When GitHub would refuse the body for its length, the links go, then the ends of long definitions, then the last terms; the decisions file holds them all.
+ * The Vocabulary pull request body (B67): the phase marker, the closing line (left out when there is no sub-issue, as in local mode), the export revision, one line per term with its definition as a code span, or the address of the source's term it reuses, and its supporting pages linked at the export revision, and the approval scope, with VOCABULARY_FACTS_NOTE when a term rests on a fact. Terms that the team removed, and terms that still wait for review, have a section each when there are any (B36). When GitHub would refuse the body for its length, the links go, then the ends of long definitions, then the last terms; the decisions file holds them all.
  * @param {{decisions: import("./decisions.mjs").VocabularyDecision[], definitions: Record<string, string>, phaseIssue: number|null, exportRevision: string, repoUrl: string, fingerprint?: string, removed?: {name: string, reason: string}[], waiting?: import("../lib/evidence-carrier.mjs").ReturnedItem[]}} input Decisions, definitions by term, the Vocabulary sub-issue, the export revision, the repository URL, when known the AI fingerprint for the footer, the terms removed since the last round (default none) and those that wait for review (default none).
  * @returns {string} Markdown.
  */
@@ -155,7 +155,8 @@ async function sourceProblems({ cwd, git, exportRevision, ttlPath, namespace, ac
  *    When the group has a source repository, the gate's checks on the source's own terms run here too (B43, B44), every fact that a term rests on must be in the approved export or have gone from it since, and the checkout must hold the approved export's evidence.
  *    Nothing is written while a term waits because the source's ontology dropped it or defines it too (B65). A term that waits for another reason stays as it was published.
  * 2. Write the decisions. When the group has a source repository, stop if the files or the pull request body hold a new suspected secret (B28).
- * 3. Commit the Turtle, the Markdown, ontology.config.json, the progress file, the decisions and, when Graph is offered, confluence-import.json on VOCABULARY_BRANCH. When the group has a rendered view of a published graph, render it again in a second commit (renderGraphView); a graph that the kit refuses is reported and does not stop the vocabulary. Then push.
+ * 3. Commit the Turtle, the Markdown, ontology.config.json, the progress file, the decisions and, when Graph is offered, confluence-import.json on VOCABULARY_BRANCH. When the group has a rendered view of a published graph, render it again in a second commit (renderGraphView); a graph that the kit refuses is reported and does not stop the vocabulary. Then write the pull request body, and push.
+ *    When the files are as the checkout's HEAD has them, nothing is committed: if they are also as the default branch has them, the run stops with a failed report that nothing changed since the last round, and the checkout stays on its branch; otherwise the branch already holds the round, from a publish that stopped before its pull request was open, and the run goes on to the push.
  * 4. Open the pull request with `gh pr create`, its body ending with the AI-Fingerprint footer.
  * A later round, such as one for a late-found page, publishes the same way:
  * - VOCABULARY_BRANCH is created, or moved to HEAD when HEAD already contains it, or committed on when it is checked out. A branch holding a round HEAD does not contain is refused before anything is written.
@@ -287,18 +288,33 @@ export async function publishVocabulary({ cwd, git, gh, config, progress, defaul
 
   const kitConfig = "ontology.config.json";
   const configChanged = (await git.run("status", "--porcelain", "--", kitConfig)) !== "";
+  const published = [ttlPath, "docs/ontology.md", PROGRESS_FILES.Vocabulary, DECISIONS_FILES.Vocabulary, ...(configChanged ? [kitConfig] : []), ...(graphOffered ? [GROUP_CONFIG_FILE] : [])];
+  // After a publish that stopped before its pull request was open, the checkout already holds this round's commit, and Git would refuse an empty one.
+  const changed = (await git.run("status", "--porcelain", "--", ...published)) !== "";
+  const same = (...args) => git.run("diff", "--quiet", ...args).then(() => true, () => false);
+  if (!changed && await same(base, "HEAD", "--", ...published)) {
+    return {
+      published: false,
+      report: report({
+        outcome: "failed",
+        summary: "Nothing changed since the last round, so nothing was committed and no pull request was opened.",
+        nextAction: "Steer the terms with the owner team, then publish again",
+        role: "owner team",
+      }),
+    };
+  }
   await git.run("checkout", "-B", VOCABULARY_BRANCH);
-  await git.run("add", ttlPath, "docs/ontology.md", PROGRESS_FILES.Vocabulary, DECISIONS_FILES.Vocabulary, ...(configChanged ? [kitConfig] : []), ...(graphOffered ? [GROUP_CONFIG_FILE] : []));
-  await git.run("commit", "-m", "import(vocabulary): reviewed vocabulary for review");
+  await git.run("add", ...published);
+  if (changed) await git.run("commit", "-m", "import(vocabulary): reviewed vocabulary for review");
   const view = await renderGraphView({ cwd, git });
   const viewNote = view.rendered ? " The view of the published graph was rendered again to match; no claim changed." : "";
   const viewProblem = view.problem === null ? [] : [withoutSecret(`The view of the published graph could not be rendered again, so the ontology kit's check fails until the graph is put right: ${view.problem}`)];
-  // No pull request is open from the branch, so a remote branch left from an earlier round is replaced.
-  if (!local) await git.run("push", "--force", "-u", "origin", VOCABULARY_BRANCH);
-
+  // The body is written before the push, so that it is there when the push or the pull request fails.
   const fingerprint = await prFingerprint({ cwd, base, head: "HEAD" });
   const bodyFile = resolve(cwd, await git.run("rev-parse", "--git-path", "vocabulary-pr-body.md"));
   writeFileSync(bodyFile, bodyWith(fingerprint));
+  // No pull request is open from the branch, so a remote branch left from an earlier round is replaced.
+  if (!local) await git.run("push", "--force", "-u", "origin", VOCABULARY_BRANCH);
   const terms = `${accepted.length} accepted term${accepted.length === 1 ? "" : "s"}`;
   if (local) {
     return {

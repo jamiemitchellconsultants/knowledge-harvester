@@ -3,10 +3,10 @@
 import { parseFrontMatter } from "../lib/front-matter.mjs";
 import { findPlaceholders } from "../lib/placeholders.mjs";
 import { markedPhase } from "../gate/tracking.mjs";
-import { DIVISION_EXPORT_APPROVAL_SCOPE, EXPORT_APPROVAL_SCOPE, GRAPH_APPROVAL_SCOPE, REPOSITORY_EXPORT_APPROVAL_SCOPE, VOCABULARY_APPROVAL_SCOPE } from "../lib/handoff-wording.mjs";
+import { DIVISION_EXPORT_APPROVAL_SCOPE, EXPORT_APPROVAL_SCOPE, GRAPH_APPROVAL_SCOPE, JOIN_APPROVAL_SCOPE, REPOSITORY_EXPORT_APPROVAL_SCOPE, VOCABULARY_APPROVAL_SCOPE } from "../lib/handoff-wording.mjs";
 
 /** The approval-scope wordings of each phase, one of which its pull request must carry: Export has one for each source. */
-const SCOPE_WORDING = { Export: [EXPORT_APPROVAL_SCOPE, REPOSITORY_EXPORT_APPROVAL_SCOPE, DIVISION_EXPORT_APPROVAL_SCOPE], Vocabulary: [VOCABULARY_APPROVAL_SCOPE], Graph: [GRAPH_APPROVAL_SCOPE] };
+const SCOPE_WORDING = { Export: [EXPORT_APPROVAL_SCOPE, REPOSITORY_EXPORT_APPROVAL_SCOPE, DIVISION_EXPORT_APPROVAL_SCOPE], Vocabulary: [VOCABULARY_APPROVAL_SCOPE], Graph: [GRAPH_APPROVAL_SCOPE], Join: [JOIN_APPROVAL_SCOPE] };
 
 /**
  * @typedef {object} ArtefactTrace

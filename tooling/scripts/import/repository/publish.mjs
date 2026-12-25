@@ -391,9 +391,11 @@ async function publishOn({ cwd, git, gh, config, progress: record, openReader, b
   }
   const withheld = previous && manifest.changes.some(({ cause }) => cause === "withheld");
   const [when, place] = gh ? ["When this pull request has merged", "the pull request"] : [`When you check out ${REPOSITORY_EXPORT_BRANCH}`, "the commit"];
+  const currentFacts = facts.filter(({ superseded }) => !superseded).length;
   return {
     revision, delivered, returned: [...terms.returned, ...claims.returned],
-    summary: `${facts.length} ${facts.length === 1 ? "fact" : "facts"} and ${gaps.length} ${gaps.length === 1 ? "gap" : "gaps"} from commit ${run.commit}`,
+    // Superseded facts stay in the extract, and are not what the export publishes as facts: every other count leaves them out too.
+    summary: `${currentFacts} ${currentFacts === 1 ? "fact" : "facts"} and ${gaps.length} ${gaps.length === 1 ? "gap" : "gaps"} from commit ${run.commit}`,
     graphNote: carriedRevision === null ? "" : " The published graph's records were updated to match; no claim changed.",
     affected: [
       ...(withheld ? ["A text was withheld. Its value is still in this repository's history, and may be in earlier pull requests, so tell the source repository's owners, without repeating it, to replace the secret"] : []),

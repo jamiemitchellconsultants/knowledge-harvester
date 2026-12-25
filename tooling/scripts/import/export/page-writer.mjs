@@ -45,14 +45,32 @@ export function commentsPath(path) {
 }
 
 /**
- * A safe attachment file name: "/", "\\" and control characters become "_", and leading dots are removed. An empty result becomes "attachment".
+ * A safe attachment file name, which every checkout can hold, Windows included: "/", "\\", control characters and : ? * " < > | become "_"; leading dots and trailing dots and spaces are removed; a name that Windows reserves for a device, such as CON or aux.txt, gets a leading "_". An empty result becomes "attachment".
  * @param {string} name Original file name.
  * @returns {string} The safe name.
  */
 export function safeFilename(name) {
   // eslint-disable-next-line no-control-regex
-  const safe = String(name).replace(/[/\\\u0000-\u001f\u007f]/g, "_").replace(/^\.+/, "");
-  return safe || "attachment";
+  const safe = String(name).replace(/[/\\:?*"<>|\u0000-\u001f\u007f]/g, "_").replace(/^\.+/, "").replace(/[. ]+$/, "");
+  if (!safe) return "attachment";
+  return /^(con|prn|aux|nul|com[0-9]|lpt[0-9]) *(\.|$)/i.test(safe) ? `_${safe}` : safe;
+}
+
+/**
+ * A file name that no other file of the folder has, compared without regard to case, so that a checkout on a file system that ignores case keeps both files.
+ * A name that is taken gets "-2", "-3" and so on before its extension.
+ * @param {string} name The safe file name wanted.
+ * @param {Set<string>} taken The names already given in the folder, in lower case; the returned name is added to it.
+ * @returns {string} The name to use.
+ */
+export function uniqueFilename(name, taken) {
+  const key = (candidate) => candidate.normalize("NFC").toLowerCase();
+  const dot = name.lastIndexOf(".");
+  const [stem, extension] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  let unique = name;
+  for (let n = 2; taken.has(key(unique)); n += 1) unique = `${stem}-${n}${extension}`;
+  taken.add(key(unique));
+  return unique;
 }
 
 /**
@@ -60,10 +78,12 @@ export function safeFilename(name) {
  * @param {string} spaceKey Space key.
  * @param {string} pageId Page id.
  * @param {string} filename Original file name.
+ * @param {Set<string>} [taken] The names already given to the page's attachments, as uniqueFilename keeps them; when given, the name is made unique among them.
  * @returns {string} "content/<spaceKey>/attachments/<pageId>/<safeFilename>".
  */
-export function attachmentPath(spaceKey, pageId, filename) {
-  return `content/${spaceKey}/attachments/${pageId}/${safeFilename(filename)}`;
+export function attachmentPath(spaceKey, pageId, filename, taken) {
+  const safe = safeFilename(filename);
+  return `content/${spaceKey}/attachments/${pageId}/${taken ? uniqueFilename(safe, taken) : safe}`;
 }
 
 /**

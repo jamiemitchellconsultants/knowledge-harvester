@@ -4,8 +4,8 @@ import { join, resolve } from "node:path";
 import { createStageReport } from "../../tooling/scripts/import/lib/stage-report.mjs";
 import { GROUP_CONFIG_FILE, parseGroupConfig } from "../../tooling/scripts/import/lib/group-config.mjs";
 import { PHASES, deliveredPhases, parseToolingManifest, TOOLING_MANIFEST_FILE } from "../../tooling/scripts/import/lib/tooling-manifest.mjs";
-import { findTrackingIssues } from "./issues.mjs";
-import { isNotFound } from "../../tooling/scripts/import/lib/gh.mjs";
+import { findTrackingIssues, hasPhaseIssue } from "./issues.mjs";
+import { readProtection } from "./protection.mjs";
 import { IMPORT_LABELS, IMPORT_GATE_CHECK } from "./settings.mjs";
 import { requiredSecrets } from "./preflight.mjs";
 import { bootstrapCommand } from "./tool-root.mjs";
@@ -68,7 +68,8 @@ function checkFiles(dir) {
  * - a parsable confluence-import.json;
  * - CODEOWNERS naming only the owner team;
  * - content/** in ignorePaths;
- * - the tracking issue and the four phase sub-issues.
+ * - the tracking issue and the phase sub-issues that the issues command creates for the group (B52).
+ * Branch protection that GitHub will not show is one missing item, with GitHub's reason, and the other checks still run.
  * The report summary always ends "Phases available: <delivered>. Deferred: <deferred or none>.". Without checkoutDir the scope is not read, and the summary ends "Phases available: not checked (no --checkout given)."
  * The owner team's write access is checked when ownerTeam is given or read from the checkout's config.
  * @param {{gh: object, defaultBranch: string, auth: string, exportSource?: "confluence"|"repository"|"both", checkoutDir?: string, ownerTeam?: string}} options As before, with the ExportSource (default "confluence"); a checkout's own config wins over it.
@@ -86,16 +87,14 @@ export async function checkReadiness({ gh, defaultBranch, auth, exportSource = "
   const repository = await gh.api(gh.repoPath(""));
   if (repository?.allow_rebase_merge !== false) missing.push({ item: "rebase merges disallowed", recovery: settingsRecovery });
 
-  let protection = null;
-  try {
-    protection = await gh.api(gh.repoPath(`/branches/${defaultBranch}/protection`));
-  } catch (error) {
-    if (!isNotFound(error)) throw error;
-  }
+  const { protection, refusal, remedy } = await readProtection(gh, defaultBranch);
+  const protectionItem = `branch protection with ${IMPORT_GATE_CHECK} and code-owner review on ${defaultBranch}`;
   const reviews = protection?.required_pull_request_reviews;
   const contexts = protection?.required_status_checks?.contexts ?? [];
-  if (!protection || !contexts.includes(IMPORT_GATE_CHECK) || reviews?.require_code_owner_reviews !== true || (reviews?.required_approving_review_count ?? 0) < 1) {
-    missing.push({ item: `branch protection with ${IMPORT_GATE_CHECK} and code-owner review on ${defaultBranch}`, recovery: settingsRecovery });
+  if (refusal) {
+    missing.push({ item: `${protectionItem} (cannot be read: ${refusal})`, recovery: `${remedy} Then run${settingsRecovery.slice("Run".length)}` });
+  } else if (!protection || !contexts.includes(IMPORT_GATE_CHECK) || reviews?.require_code_owner_reviews !== true || (reviews?.required_approving_review_count ?? 0) < 1) {
+    missing.push({ item: protectionItem, recovery: settingsRecovery });
   } else if (reviews.dismiss_stale_reviews !== true) {
     missing.push({ item: `stale approvals dismissed on ${defaultBranch}`, recovery: settingsRecovery });
   }
@@ -117,7 +116,9 @@ export async function checkReadiness({ gh, defaultBranch, auth, exportSource = "
     const issuesRecovery = `Run: ${bootstrapCommand(`issues --repo ${gh.repo} --checkout "${resolve(checkoutDir)}"`)}`;
     const issues = await findTrackingIssues(gh);
     if (issues.tracking === null) missing.push({ item: "tracking issue", recovery: issuesRecovery });
+    const groupSource = files.exportSource ?? exportSource;
     for (const phase of PHASES) {
+      if (!hasPhaseIssue({ exportSource: groupSource, tooling: files.tooling, phase })) continue;
       if (issues.phases[phase] === undefined) missing.push({ item: `sub-issue for ${phase}`, recovery: issuesRecovery });
     }
     phasesAvailable = files.tooling ? deliveredPhases(files.tooling) : [];

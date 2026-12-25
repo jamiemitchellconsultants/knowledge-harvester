@@ -14,7 +14,7 @@ You need:
 
 You do not need the tool's own repository. Everything is in the group repository: the commands in `scripts/`, the skills, the checks, and `READING.md`, a short note for readers.
 
-The work has up to four **phases**: Export, Vocabulary, Graph and Join. Each has a sub-issue and ends with its own pull request. A required check, `import-gate`, enforces the order and each phase's rules. `import/tooling.json` lists the phases your group has. The others are "deferred", and only an upgrade by the operator adds them.
+The work has up to four **phases**: Export, Vocabulary, Graph and Join. Each has a sub-issue and ends with its own pull request. A required check, `import-gate`, enforces the order and each phase's rules. It fails a pull request that closes the sub-issues of two phases, so give each phase its own pull request with one "Closes" line. `import/tooling.json` lists the phases your group has. The others are "deferred", and only an upgrade by the operator adds them.
 
 Three habits help:
 
@@ -63,9 +63,10 @@ For groups whose `exportSource` is `confluence`, `both` or `confluence-and-divis
 ### What it writes
 
 - Each page becomes `content/<SPACE>/<page id>-<title>.md`. The top of the file records the page's address, version and dates.
-- Attachments up to the size limit are copied beside the page. Larger ones stay as links to Confluence.
+- Attachments up to the size limit are copied beside the page. Larger ones stay as links to Confluence. A copied file keeps its name, except for characters that a Windows checkout cannot hold, which become `_`. Where two attachments of a page would get the same name, the later one gets `-2` before its extension. The manifest records each file's path.
 - Links between exported pages point to the copies. Other links keep their address.
 - Content that cannot be converted leaves a visible mark, `[unconverted: …]`.
+- Text is written so that it shows on GitHub as it was typed in Confluence. A character that Markdown would act on, such as `*`, `<`, `[` or a `#` that starts a line, has a backslash before it in the file.
 - `content/manifest.json` lists every selected item with one outcome: `exported`, `failed`, `excluded` (such as drafts and archived pages) or `unsupported` (such as whiteboards). Anything not exported has a reason.
 
 ### Review it
@@ -76,6 +77,8 @@ For groups whose `exportSource` is `confluence`, `both` or `confluence-and-divis
 4. Approve and merge. Your approval covers the list of pages and your sample. It does not say that the pages are right or up to date.
 
 The check fails if any item `failed`, or if the number of pages differs from `expectedPageCount`. If the difference is right, add the `count-acknowledged` label, and explain it under "Count difference". Name the export revision there: the first seven characters of the commit under review.
+
+The check reads `expectedPageCount` from the default branch. A change to it in the Export pull request does not count, and fails the check. If the count is wrong, correct it with a pull request of its own and merge that first.
 
 After this merges, you cannot change which pages belong to the group.
 
@@ -380,12 +383,16 @@ If nothing changed for your system, it says so and opens no pull request. If the
 
 | You want to | Run |
 | --- | --- |
-| Say that a fact is wrong | `node scripts/division-export.mjs correct --fact F3 --reason "<why>"` |
-| Record that someone who knows the system confirmed a fact | `node scripts/division-export.mjs confirm --fact F3 --record <https link>` |
-| Leave out a misleading file | `node scripts/division-export.mjs exclude --path <path> --reason "<why>"` |
+| Say that a fact is wrong | `node scripts/division-export.mjs correct --fact F3` |
+| Record that someone who knows the system confirmed a fact | `node scripts/division-export.mjs confirm --fact F3 --record <https link>`. A link to a chat message works too; the command writes an `@` or a bracket in it as its escape, which leads to the same place. |
+| Leave out a misleading file | `node scripts/division-export.mjs exclude --path <path>` |
 | Use that file again | `node scripts/division-export.mjs include --path <path>` |
 
 Each command opens an Export pull request, or updates the one that is open. Later exports remember the decision.
+
+**A reason helps, but you can leave it out.** Add `--reason "<why>"` to `correct` or `exclude`. Without one, the facts say "No reason given." and the pull request warns the reviewers. To add a reason later, run the same command again with `--reason`. For a correction, do that before the pull request merges.
+
+**Reviewers see who to ask.** That is your GitHub account, unless you add `--ask "<name>"` with another account or a team. Everyone who can read the group repository can see the name. Nobody is notified.
 
 **You can make several decisions before you merge.** Each one joins the decisions already in the open pull request. A new `export` keeps them too. The command stops and changes nothing if a decision contradicts one that is under review.
 
@@ -408,7 +415,7 @@ For a trial, you can run Export and Vocabulary on one machine. The [README](../R
   git switch import/repository-export
   ```
 
-- **Division export.** `divisionEvidence.repository` is the path of a clone of the division, relative to the group's clone. `export` reads the published facts from the branch `main`, and commits to `import/division-export`. See the result with `git diff main...import/division-export`. To correct, confirm or exclude something, first merge that branch into `main`.
+- **Division export.** `divisionEvidence.repository` is the path of a clone of the division, relative to the group's clone. `export` reads the published facts from the branch that the clone has checked out, whatever its name, and commits to `import/division-export`. See the result with `git diff main...import/division-export`, with your branch's name in place of `main`. The report names the file that holds the pull request text the export would have. To correct, confirm or exclude something, first merge that branch into yours.
 - **Confluence export.** `confluence.site` must be on your own machine, and `confluence.auth` must be `none`. Set `signOffReference` and `frozenAt`, run `node scripts/confluence-export.mjs`, and commit `content/`.
 - **Vocabulary.** `publish` commits to `import/vocabulary`. For a later round, stay on that branch. Each entry in `divisions` is the path of a clone of that division.
 
@@ -441,6 +448,8 @@ node scripts/import-handoff.mjs --term <name>
 node scripts/import-handoff.mjs --claim <id>
 node scripts/import-handoff.mjs --fact F12
 ```
+
+`--path` takes a path in the repository, or the file's full path inside the clone. A file that the revision does not hold, such as a page that a later export removed, is not described: name a revision that holds it.
 
 Add `--revision <commit>` to look at an earlier version. Except for `--claim`, which always prints JSON, add `--json` for output that a program can read.
 

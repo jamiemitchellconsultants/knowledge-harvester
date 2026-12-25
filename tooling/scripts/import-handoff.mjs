@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // The reader handoff command (C10, ADR 0004): `node scripts/import-handoff.mjs --path <file> | --term <name> | --claim <id> | --fact <id> [--revision <rev>] [--json]`.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, relative, sep } from "node:path";
 import { createGh } from "./import/lib/gh.mjs";
 import { createGit } from "./import/lib/git.mjs";
 import { isProgram } from "./import/lib/is-program.mjs";
@@ -13,6 +12,8 @@ import { traceClaim } from "./import/handoff/trace-claim.mjs";
 import { describeExtract, describeExtractPage, traceFact } from "./import/handoff/trace-fact.mjs";
 import { extractAtRevision, loadExtract } from "./import/lib/extract-store.mjs";
 import { withoutSecrets } from "./import/lib/published-text.mjs";
+import { askNote } from "./import/lib/division-review.mjs";
+import { displayField } from "./import/lib/safe-text.mjs";
 import { EXTRACT_FOLDER, REPOSITORY_MANIFEST_PATH } from "./import/lib/repository-manifest.mjs";
 
 /** Reads "owner/name" from env or from the origin remote URL. */
@@ -126,7 +127,7 @@ async function factHandoff({ fact, revision, json, cwd, env, gh, git, stdout }) 
         outcome: gaps.length ? "failed" : "succeeded",
         summary: `${fact}: ${statement} It is evidence of practice in ${repository}, ${confirmation ? `confirmed in ${confirmation}` : "not confirmed by anyone who knows the system"}.${approval}${fromDivision}`,
         outputs: [...citations.map(sourceLines), ...(trace.trace.pullRequest ? [trace.trace.pullRequest.url] : [])],
-        affected: [...gaps, ...(superseded ? [`${fact} is superseded (${superseded.cause}): ${superseded.reason}${replacedBy(superseded.replacements)}`] : []), ...(division?.correction ? [`${fact} was corrected by the owner team: ${division.correction}`] : [])],
+        affected: [...gaps, ...(superseded ? [`${fact} is superseded (${superseded.cause}): ${superseded.reason}${replacedBy(superseded.replacements)}`] : []), ...(division?.correction ? [`${fact} was corrected by the owner team: ${division.correction} (${askNote(division.correctionAsk, displayField)})`] : [])],
         ...(gaps.length ? { nextAction: "Use the approved revision named in the trace, or ask the owner team which revision is approved", role: "owner team" } : {}),
       }), { stdout, env });
     }
@@ -150,6 +151,7 @@ async function describe({ path, text, git, revision }) {
  * With --claim it prints a published claim's trace as JSON (B86), and exits 0 when the claim has a decision, 1 when it has none and 2 on error.
  * With --fact it prints where a fact of a repository export comes from, and the approval that covers it (B10); for a division-derived fact, also the division commit, the source id and the graph nodes beside it, and any correction (B16).
  * With --term it exits 0 only when the decision exists, both forms trace to the same approved pull request with an approval on its head, and every evidence page and fact was found. It also says when the evidence has changed since the term was reviewed (B37), which does not change the exit code: the published version stands.
+ * An absolute --path is read as the file's path in the checkout; one outside the checkout ends with exit 2. So does a path that the revision does not hold, for example because a later export removed the page: a copy in the working tree is never described as the revision's.
  * @param {{argv: string[], cwd: string, env: Record<string, string|undefined>, gh?: object, git?: object, stdout?: {write(t: string): unknown}}} options Context.
  * @returns {Promise<number>} 0 when a merged pull request, an approval on its head and the scope statement are found; 1 otherwise; 2 on error.
  */
@@ -158,7 +160,13 @@ export async function main({ argv, cwd, env, gh, git, stdout = process.stdout })
     const index = argv.indexOf(name);
     return index === -1 ? null : argv[index + 1] ?? null;
   };
-  const path = option("--path");
+  const given = option("--path");
+  // Git names a file by its path in the repository, so an absolute path is turned into that.
+  const path = given !== null && isAbsolute(given) ? relative(cwd, given).split(sep).join("/") : given;
+  if (path !== null && (path === "" || path.startsWith("../") || path === ".." || isAbsolute(path))) {
+    stdout.write("import-handoff: --path names a file outside this repository\n");
+    return 2;
+  }
   const term = option("--term");
   const claimId = option("--claim");
   const fact = option("--fact");
@@ -179,7 +187,9 @@ export async function main({ argv, cwd, env, gh, git, stdout = process.stdout })
     const ghClient = gh ?? createGh({ repo });
     const traced = await traceArtefact({ git: gitClient, gh: ghClient, path, revision });
     const trace = path.startsWith(`${EXTRACT_FOLDER}/`) ? withoutSecrets(traced) : traced;
-    const text = (await gitClient.show(trace.revision, path)) ?? readFileSync(join(cwd, path), "utf8");
+    // Only the revision's own file is described: a copy left in the working tree is not what the revision holds.
+    const text = await gitClient.show(trace.revision, path);
+    if (text === null) throw new Error(`${path} is not in the repository at ${trace.revision.slice(0, 7)}, so there is nothing to describe there. Name a revision that holds it with --revision`);
     const description = await describe({ path, text, git: gitClient, revision: trace.revision });
     const gaps = approvalGaps(trace);
 

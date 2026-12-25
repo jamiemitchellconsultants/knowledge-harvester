@@ -204,14 +204,14 @@ function astrayProblems(head, after, { file }) {
   });
 }
 
-/** What an export did to the Graph record that it may not. checkClaimsUnchanged compares the accepted claims themselves, so only a record that was not there before is read for them here. */
-function claimsCarried({ base: published, head: written, after }) {
+/** What an export did to the Graph record that it may not. Where checkClaimsUnchanged compared the accepted claims themselves, they are read here only in a record that was not there before, so that no change is named twice. Where it did not run, as for a division export or a group with no published claims file, they are compared here. */
+function claimsCarried({ base: published, head: written, after, claimsCompared }) {
   if (!published && !written) return [];
   const about = { file: PROGRESS_FILES.Graph, noun: "claim" };
   if (!written) return [`${about.file} was removed, but an Export pull request decides no claim.`];
   const base = published ?? emptyProgress("Graph"), expected = structuredClone(base);
   carryEvidence({ progress: expected, extract: after });
-  return [...(published ? [] : acceptedProblems(base, written, about)), ...otherProblems(base, written, about), ...returnProblems(expected.returnedForReview ?? {}, written.returnedForReview ?? {}), ...astrayProblems(written, after, about)];
+  return [...(published && claimsCompared ? [] : acceptedProblems(base, written, about)), ...otherProblems(base, written, about), ...returnProblems(expected.returnedForReview ?? {}, written.returnedForReview ?? {}), ...astrayProblems(written, after, about)];
 }
 
 /**
@@ -221,15 +221,15 @@ function claimsCarried({ base: published, head: written, after }) {
  * - an accepted term or claim that rests on a superseded fact has an entry in returnedForReview with that fact;
  * - every term that carrySourceTerms would return, from the two manifests and the base's vocabulary, has an entry;
  * - no other term or claim has one, and the evidence of each leads to its facts' lines in the new extract.
- * It also applies to a first export, with no earlier ontology. checkClaimsUnchanged compares the accepted claims.
- * @param {{changedFiles: string[], baseRecord: object|null, headRecord: object|null, baseGraphRecord?: object|null, headGraphRecord?: object|null, after: ExtractData, previousOntology: object|null, declared: string[], reused: {name: string}[], vocabularyFiles?: string[]}} input What the two commits hold: the Vocabulary records, the Graph records (default none), and the new extract; vocabularyFiles names the Turtle and the Markdown (default docs/ontology.ttl and docs/ontology.md).
+ * It also applies to a first export, with no earlier ontology. The accepted claims are compared like the accepted terms, unless claimsCompared says that checkClaimsUnchanged has compared them.
+ * @param {{changedFiles: string[], baseRecord: object|null, headRecord: object|null, baseGraphRecord?: object|null, headGraphRecord?: object|null, after: ExtractData, previousOntology: object|null, declared: string[], reused: {name: string}[], vocabularyFiles?: string[], claimsCompared?: boolean}} input What the two commits hold: the Vocabulary records, the Graph records (default none), and the new extract; vocabularyFiles names the Turtle and the Markdown (default docs/ontology.ttl and docs/ontology.md); claimsCompared is true only when checkClaimsUnchanged ran on the same two Graph records (default false).
  * @returns {string[]} Problems.
  */
-export function checkTermsCarried({ changedFiles, baseRecord, headRecord, baseGraphRecord = null, headGraphRecord = null, after, previousOntology, declared, reused, vocabularyFiles = ["docs/ontology.ttl", "docs/ontology.md"] }) {
+export function checkTermsCarried({ changedFiles, baseRecord, headRecord, baseGraphRecord = null, headGraphRecord = null, after, previousOntology, declared, reused, vocabularyFiles = ["docs/ontology.ttl", "docs/ontology.md"], claimsCompared = false }) {
   const about = { file: PROGRESS_FILES.Vocabulary, noun: "term" };
   const problems = [
     ...changedFiles.filter((path) => vocabularyFiles.includes(path) || DECISION_FILES.test(path)).map((path) => `A reviewed file changed: an Export pull request cannot change ${displayField(path)}.`),
-    ...claimsCarried({ base: baseGraphRecord, head: headGraphRecord, after }),
+    ...claimsCarried({ base: baseGraphRecord, head: headGraphRecord, after, claimsCompared }),
   ];
   const base = baseRecord ?? emptyProgress("Vocabulary"), head = headRecord ?? emptyProgress("Vocabulary");
   if (baseRecord && !headRecord) return [...problems, `${about.file} was removed, but an Export pull request decides no term.`];

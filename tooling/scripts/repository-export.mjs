@@ -10,7 +10,7 @@ import { isProgram } from "./import/lib/is-program.mjs";
 import { createStageReport, formatStageReport } from "./import/lib/stage-report.mjs";
 import { checkAccess, noAccessReport } from "./import/repository/access.mjs";
 import { displayField, finishBatch, readEvidence, visible } from "./import/repository/batches.mjs";
-import { describeFailure, HelperError, InputError, preconditionReport, preflight, readOptions } from "./import/repository/cli-support.mjs";
+import { describeFailure, HelperError, InputError, preconditionReport, preflight, readOptions, stopReport } from "./import/repository/cli-support.mjs";
 import { confirmFacts } from "./import/repository/confirmations.mjs";
 import { correctFact, withholdText } from "./import/repository/corrections.mjs";
 import { offerFacts } from "./import/repository/facts.mjs";
@@ -275,7 +275,7 @@ async function resumeFromPullRequest({ cwd, config, progress, env, gh }) {
  * Commands in this increment: survey, status, preflight, start, resume, stop, abandon, next-batch, show, done, offer, steer, gap, find-references, correct, withhold, confirm and publish.
  * Local mode ("localMode": true in confluence-import.json, never a fallback) runs every command without GitHub and without asking a remote of the group repository: the published extract is the one at HEAD, and publish commits to a local branch (B11).
  * @param {{argv: string[], cwd: string, env: Record<string, string|undefined>, gh?: object, stdout?: {write(t: string): unknown}, now?: () => Date}} options Context; gh, stdout and now are injectable for tests.
- * @returns {Promise<number>} 0 done, 1 refused or invalid input, 2 could not run.
+ * @returns {Promise<number>} 0 done, 1 refused or invalid input, 2 could not run. Every stop ends in a stage report (B49), apart from an unknown command, which prints the usage.
  */
 export async function main({ argv, cwd, env, gh, stdout, now }) {
   stdout ??= process.stdout;
@@ -363,12 +363,13 @@ export async function main({ argv, cwd, env, gh, stdout, now }) {
         ? "confluence-import.json is not valid JSON." : problem);
       return report(preconditionReport(problems.map((problem) => scanText(problem).length ? "Unsafe configuration value." : problem)));
     }
+    // Every other stop ends in a stage report too (B49), and never shows text in which a secret is suspected.
     if (error instanceof InputError && !scanText(error.message).length) {
-      stdout.write("repository-export: " + error.message + "\n");
+      stdout.write(formatStageReport(stopReport(error.message)));
       return 1;
     }
     const failure = describeFailure(error);
-    stdout.write("repository-export: " + (scanText(failure).length ? "Could not complete the command." : failure) + "\n");
+    stdout.write(formatStageReport(stopReport(scanText(failure).length ? null : failure, { named: error instanceof HelperError })));
     return 2;
   } finally {
     if (!keep) removeClone(cwd);

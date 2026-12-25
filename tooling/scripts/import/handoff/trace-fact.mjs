@@ -8,7 +8,7 @@ import { extractAtRevision, loadExtract, shownStatement } from "../lib/extract-s
 import { traceArtefact } from "./trace.mjs";
 import { isDivisionDerived, parseGroupConfig } from "../lib/group-config.mjs";
 import { NODE_INDEX_PATH, parseNodeIndex } from "../lib/division-evidence.mjs";
-import { REVIEW_PATH, emptyReview, parseReview } from "../lib/division-review.mjs";
+import { REVIEW_PATH, emptyReview, parseReview, shownReason } from "../lib/division-review.mjs";
 
 /** @typedef {import("../lib/git.mjs").Git} Git A wrapper on the group repository. */
 /** @typedef {import("../lib/gh.mjs").Gh} Gh A wrapper on GitHub. */
@@ -23,7 +23,8 @@ import { REVIEW_PATH, emptyReview, parseReview } from "../lib/division-review.mj
  * @property {{repository: string, sourceId: string, commit: string, committedAt: string}} pin The DivisionPin.
  * @property {{iri: string, kind: string}[]} nodes The graph nodes recorded beside the fact.
  * @property {string[]} records The projection's record ids that gave the fact.
- * @property {string|null} correction The owner team's correction reason, or null.
+ * @property {string|null} correction The owner team's reason for correcting the fact, NO_REASON when none was given (B64), or null when it is not corrected.
+ * @property {{ask: string|null, decidedOn: string|null}|null} correctionAsk Who to ask about the correction and when it was made (B65), or null when the fact is not corrected.
  * @property {string|null} confirmation The confirmation record the owner team published, or null.
  */
 
@@ -45,12 +46,14 @@ async function divisionTrace({ git, revision, id }) {
   const entry = indexText === null ? null : parseNodeIndex(indexText).facts[id] ?? null;
   const reviewText = await git.show(revision, REVIEW_PATH);
   const review = reviewText === null ? emptyReview() : parseReview(reviewText);
+  const correction = review.corrections.find(({ factId }) => factId === id);
   const { repository, sourceId, commit, committedAt } = config.divisionEvidence;
   return {
     pin: { repository, sourceId, commit, committedAt },
     nodes: entry?.nodes ?? [],
     records: entry?.records ?? [],
-    correction: review.corrections.find(({ factId }) => factId === id)?.reason ?? null,
+    correction: correction ? shownReason(correction.reason) : null,
+    correctionAsk: correction ? { ask: correction.ask, decidedOn: correction.decidedOn } : null,
     confirmation: review.confirmations.find(({ factId }) => factId === id)?.record ?? null,
   };
 }

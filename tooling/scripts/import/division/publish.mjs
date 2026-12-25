@@ -3,7 +3,7 @@
 // leaves the member's machine, and a run that stops leaves the checkout as it was.
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { checkExtract, mergedManifestReader, secretProblems } from "../gate/extract-checks.mjs";
 import { loadPhaseIssues, phaseStatus } from "../gate/tracking.mjs";
 import { canonicalJson } from "../lib/canonical-json.mjs";
@@ -19,7 +19,7 @@ import { displayField } from "../lib/safe-text.mjs";
 import { hostOf, sourceWebUrl } from "../lib/source-links.mjs";
 import { createStageReport } from "../lib/stage-report.mjs";
 import { mapSource } from "./mapper.mjs";
-import { CORRECTION_HINT, historyWarning, pinMovedWarnings, renderDivisionPrBody, staleWarning, withdrawnWarning } from "./pr-body.mjs";
+import { CORRECTION_HINT, historyWarning, noReasonWarnings, pinMovedWarnings, renderDivisionPrBody, staleWarning, withdrawnWarning } from "./pr-body.mjs";
 import { divisionAddress, localDivisionAddress, readProjection } from "./reader.mjs";
 import { DIVISION_STAGE, DivisionError, refusalReport } from "./report.mjs";
 import { readersDecision, sourceVisibility } from "./visibility.mjs";
@@ -99,10 +99,24 @@ async function foreignCommits({ git, base, head }) {
   return foreign;
 }
 
-/** The review record at a revision: emptyReview() when the file is not there, and a ReviewError when it is not exactly version 1. */
+/** The review record at a revision: emptyReview() when the file is not there, and a ReviewError when it is not exactly version 1 or 2. */
 async function reviewAt(git, revision) {
   const text = await git.show(revision, REVIEW_PATH);
   return text === null ? emptyReview() : parseReview(text);
+}
+
+/** Who the reviewers can ask about the member's decision when nobody else is named (B65): the GitHub account gh is signed in with, or the Git user name in local mode; null when it cannot be read. */
+async function memberAccount({ gh, git }) {
+  const name = await (gh ? gh.api("user").then((user) => user?.login) : git.run("config", "user.name")).catch(() => null);
+  return typeof name === "string" && name.trim() ? name.trim() : null;
+}
+
+/** In local mode, the branch the export is made from: the checkout's current branch, or, when that is the export branch itself, main (master when only that exists). */
+async function localBranch(git) {
+  const current = await git.run("rev-parse", "--abbrev-ref", "HEAD").catch(() => "main");
+  if (current !== DIVISION_EXPORT_BRANCH) return current;
+  const exists = (name) => git.run("rev-parse", "--verify", "--quiet", `refs/heads/${name}`).then(() => true, () => false);
+  return !(await exists("main")) && (await exists("master")) ? "master" : "main";
 }
 
 /** In local mode, the export branch when it holds an export that base does not contain yet, or null. */
@@ -117,7 +131,7 @@ async function localPending(git, base) {
  * What a run builds on: the owner team's decisions and the DivisionPin that hold now. With an export still under review they are that export's, because the run replaces its branch and would lose them otherwise (B58). The checkout's own files are not used, because they may be behind the default branch.
  * @param {{git: import("../lib/git.mjs").Git, base: string, pending: string|null, name: string}} input The checkout's git, the default branch, the revision of the export under review or null, and what to call that export in a message.
  * @returns {Promise<{approved: import("../lib/division-review.mjs").DivisionReview, review: import("../lib/division-review.mjs").DivisionReview, pin: Partial<import("../lib/group-config.mjs").DivisionEvidenceSettings>} | {refused: string}>} The default branch's record, the record to add to, and the pin; or why the two records cannot be told apart.
- * @throws {import("../lib/division-review.mjs").ReviewError} When a record is not exactly version 1.
+ * @throws {import("../lib/division-review.mjs").ReviewError} When a record is not exactly version 1 or 2.
  */
 async function startingPoint({ git, base, pending, name }) {
   const approved = await reviewAt(git, base);
@@ -132,18 +146,20 @@ async function startingPoint({ git, base, pending, name }) {
 }
 
 /**
- * Runs an export end to end (C24): fetch the default branch; find an open Export pull request from DIVISION_EXPORT_BRANCH and go on only when every commit on it carries the trailer or its head is the one named (B58); read the published extract and the projection (C25); decide the readers (B59), recording a new readers approval in the review record; map (C26); check the result with the gate's own checks; commit the extract, the node index, the review record and the DivisionPin with the trailer in a temporary worktree on the default branch; push DIVISION_EXPORT_BRANCH; then open the pull request, or update the open one's body. Nothing is written or pushed when anything before the push fails. The run starts from the review record of the export under review when there is one, and otherwise from the default branch's, so an earlier decision stays in the pull request; naming the head with replace starts from the default branch again. A change from a subcommand is applied to that record after the published extract is read (B60), and reads the division at the commit the same revision pins unless ref names another. The push is refused when the branch moved after it was read. The body closes the Export sub-issue only in a division group (B53).
- * In local mode gh is null: the default branch is the checkout's main, nothing is fetched or pushed, no tracking issue or pull request is read, the readers decision is replaced by VISIBILITY_SKIPPED, and the commit goes to the local branch import/division-export, which the stage report names for inspection (B9).
- * @param {{cwd: string, env: Record<string, string|undefined>, gh: import("../lib/gh.mjs").Gh, config: import("../lib/group-config.mjs").GroupConfig, visibility: {group: string, division: string}, ref: string|null, readersApproved: string|null, replace: string|null, change?: import("./review.mjs").ReviewChange|null, local?: boolean}} input The checkout, the environment, the group repository's wrapper, the config, what compareVisibility found, the commit the member named, a new readers approval reference, the head commit of an open Export pull request that may be replaced, a change from a subcommand, or null (default null), and whether to run in local mode (default false).
+ * Runs an export end to end (C24): fetch the default branch; find an open Export pull request from DIVISION_EXPORT_BRANCH and go on only when every commit on it carries the trailer or its head is the one named (B58); read the published extract and the projection (C25); decide the readers (B59), recording a new readers approval in the review record; map (C26); check the result with the gate's own checks; commit the extract, the node index, the review record and the DivisionPin with the trailer in a temporary worktree on the default branch; push DIVISION_EXPORT_BRANCH; then open the pull request, or update the open one's body. Nothing is written or pushed when anything before the push fails. The run starts from the review record of the export under review when there is one, and otherwise from the default branch's, so an earlier decision stays in the pull request; naming the head with replace starts from the default branch again. A change from a subcommand is applied to that record after the published extract is read (B64, B66), and reads the division at the commit the same revision pins unless ref names another. The push is refused when the branch moved after it was read. The body closes the Export sub-issue only in a division group (B53).
+ * In local mode gh is null: the default branch is the checkout's current branch, whatever its name, nothing is fetched or pushed, no tracking issue or pull request is read, the readers decision is replaced by VISIBILITY_SKIPPED, and the commit goes to the local branch import/division-export, which the stage report names for inspection with the file that holds the pull request body it would have, where Git keeps the checkout's own files (B9).
+ * Whether the division history went back or sideways is told against the default branch's DivisionPin, never the checkout's, which may be behind (B57). An open pull request that is updated gets the new title as well as the new body.
+ * @param {{cwd: string, env: Record<string, string|undefined>, gh: import("../lib/gh.mjs").Gh, config: import("../lib/group-config.mjs").GroupConfig, visibility: {group: string, division: string}, ref: string|null, readersApproved: string|null, replace: string|null, change?: import("./review.mjs").ReviewChange|null, local?: boolean, now?: () => Date}} input The checkout, the environment, the group repository's wrapper, the config, what compareVisibility found, the commit the member named, a new readers approval reference, the head commit of an open Export pull request that may be replaced, a change from a subcommand, or null (default null), whether to run in local mode (default false), and the clock, read once for the date of a decision (B65).
  * @returns {Promise<import("../lib/stage-report.mjs").StageReport>} Succeeded with the pull request's address, or failed with why.
- * @throws {import("../lib/division-review.mjs").ReviewError} When a review record it starts from is not exactly version 1.
+ * @throws {import("../lib/division-review.mjs").ReviewError} When a review record it starts from is not exactly version 1 or 2.
  * @throws {DivisionError} When Git or GitHub fails.
  */
-export async function exportDivision({ cwd, env, gh, config, visibility, ref, readersApproved, replace, change = null, local = false }) {
+export async function exportDivision({ cwd, env, gh, config, visibility, ref, readersApproved, replace, change = null, local = false, now = () => new Date() }) {
   const git = createGit({ cwd });
   const { repository, sourceId } = config.divisionEvidence;
-  // In local mode the checkout's own main is the default branch, and GitHub is not read (B9).
+  // In local mode the checkout's own branch is the default branch, and GitHub is not read (B9).
   let base = "main", existing = null, defaultBranch = "main", pending = null, reviewedHead = null;
+  if (local) base = defaultBranch = await localBranch(git);
   if (!local) {
     const info = await attempt("Could not read the group repository on GitHub. Check your sign-in with gh auth status.", () => gh.api(gh.repoPath("")));
     defaultBranch = info?.default_branch ?? "main";
@@ -172,7 +188,7 @@ export async function exportDivision({ cwd, env, gh, config, visibility, ref, re
   const underReview = local ? `the local branch ${DIVISION_EXPORT_BRANCH}` : `Export pull request #${existing?.number}`;
   const start = await startingPoint({ git, base, pending, name: underReview });
   if (start.refused) {
-    return refusalReport(start.refused, { nextAction: local ? `Merge ${DIVISION_EXPORT_BRANCH} into main, or delete it if the team no longer wants it, then run the command again` : `Merge or close pull request #${existing.number}, then run the command again` });
+    return refusalReport(start.refused, { nextAction: local ? `Merge ${DIVISION_EXPORT_BRANCH} into ${defaultBranch}, or delete it if the team no longer wants it, then run the command again` : `Merge or close pull request #${existing.number}, then run the command again` });
   }
   const { approved, review, pin } = start;
   if (change && pending && (pin.repository !== repository || pin.sourceId !== sourceId)) {
@@ -193,14 +209,15 @@ export async function exportDivision({ cwd, env, gh, config, visibility, ref, re
   const published = await attempt("The extract on the default branch cannot be read.", () => loadExtract(extractAtRevision(git, base)));
   let decided = review, decision = null;
   if (change) {
-    const applied = applyReviewChange({ review, published, change });
+    const signed = ["correct", "exclude"].includes(change.kind);
+    const applied = applyReviewChange({ review, published, change, account: signed ? await memberAccount({ gh, git }) : null, today: now().toISOString().slice(0, 10) });
     if (applied.refused) return refusalReport(applied.refused);
     ({ review: decided, summary: decision } = applied);
   }
   const recorded = { ...decided, readersApproval: approval };
   const origin = await git.run("remote", "get-url", "origin").catch(() => "");
   const address = local ? localDivisionAddress({ cwd, repository }) : divisionAddress({ origin, repository });
-  const read = await readProjection({ address, ref: ref ?? (change ? pin.commit || null : null), sourceId, env, since: config.divisionEvidence.commit || null });
+  const read = await readProjection({ address, ref: ref ?? (change ? pin.commit || null : null), sourceId, env, since: (JSON.parse(baseConfig).divisionEvidence ?? {}).commit || null });
   if (read.problem) return refusalReport(read.problem);
 
   let readers = local ? { refused: null, needsSource: false, warnings: [VISIBILITY_SKIPPED] } : readersDecision({ ...visibility, divisionName: repository, source: null, approval });
@@ -244,6 +261,7 @@ export async function exportDivision({ cwd, env, gh, config, visibility, ref, re
     ...(read.source.status === "not-published" ? [withdrawnWarning(read.source.reason)] : []),
     ...readers.warnings,
   ];
+  const reported = [...warnings, ...noReasonWarnings(recorded, approved, 20)];
   const line = { repository, commit: read.commit, sourceId, sourceUrl: manifest.source.url, sourceCommit: manifest.source.commit };
   // Beside Confluence, the Confluence export completes the Export phase, so the tracking issues are not read (B53).
   const exportIssue = !local && config.exportSource === "division" ? (await attempt("Could not read the group's tracking issues.", () => loadPhaseIssues(gh))).Export ?? null : null;
@@ -254,36 +272,42 @@ export async function exportDivision({ cwd, env, gh, config, visibility, ref, re
     const message = `import(division-export): ${sourceId} at ${manifest.source.commit.slice(0, 7)} from ${repository}@${read.commit.slice(0, 7)}\n\n${DIVISION_TRAILER}: ${read.commit}`;
     const revision = await attempt("Could not commit the extract in a temporary folder. Nothing was pushed.", () => commitFiles({ git, folder, base, files: publishing, message }));
     const fingerprint = await attempt("Could not work out the pull request's fingerprint. Nothing was pushed.", () => prFingerprint({ cwd, base, head: revision }));
-    const body = renderDivisionPrBody({ line, mapped, warnings, closes, fingerprint, review: recorded });
+    const body = renderDivisionPrBody({ line, mapped, warnings, closes, fingerprint, review: recorded, approved });
     if (scanText(body).length) throw new DivisionError("A secret was suspected in the pull request body, so nothing was pushed.");
     const current = facts.filter(({ superseded }) => !superseded).length;
     const what = `${current} ${current === 1 ? "fact" : "facts"} and ${gaps.length} ${gaps.length === 1 ? "gap" : "gaps"} about ${sourceId} from ${repository} at ${read.commit}.`;
+    const title = `Import: Division evidence for ${sourceId} at ${read.commit.slice(0, 7)}`;
     if (local) {
+      // Git says where the checkout's own files are: in a linked worktree .git is a file, not a folder.
+      const bodyPath = await attempt("Could not find where Git keeps this checkout's own files. Nothing was committed to a branch.", async () => {
+        const path = await git.run("rev-parse", "--git-path", "division-export-body.md");
+        writeFileSync(resolve(cwd, path), body);
+        return path;
+      });
       await attempt(`Could not create the local branch ${DIVISION_EXPORT_BRANCH}.`, () => git.run("branch", "--force", DIVISION_EXPORT_BRANCH, revision));
-      writeFileSync(join(cwd, ".git", "division-export-body.md"), body);
       return createStageReport({
         stage: DIVISION_STAGE, outcome: "succeeded",
-        summary: [`Committed ${what} to the local branch ${DIVISION_EXPORT_BRANCH}. Nothing was pushed, and no pull request was opened.`, ...(decision ? [decision, ...(change.kind === "correct" ? [CORRECTION_HINT] : [])] : []), "Warnings:", ...warnings].join(" "),
-        outputs: [DIVISION_EXPORT_BRANCH, `${EXTRACT_FOLDER}/`, NODE_INDEX_PATH, ".git/division-export-body.md"],
-        nextAction: `Inspect it with git diff main...${DIVISION_EXPORT_BRANCH}, and read the pull request body it would have in .git/division-export-body.md`,
+        summary: [`Committed ${what} to the local branch ${DIVISION_EXPORT_BRANCH}. Nothing was pushed, and no pull request was opened.`, ...(decision ? [decision, ...(change.kind === "correct" ? [CORRECTION_HINT] : [])] : []), "Warnings:", ...reported].join(" "),
+        outputs: [DIVISION_EXPORT_BRANCH, `${EXTRACT_FOLDER}/`, NODE_INDEX_PATH, displayField(bodyPath)],
+        nextAction: `Inspect it with git diff ${defaultBranch}...${DIVISION_EXPORT_BRANCH}, and read the pull request body it would have in ${displayField(bodyPath)}`,
         role: "owner team",
       });
     }
     await attempt(`Could not push to ${DIVISION_EXPORT_BRANCH} in the group repository. Check that you may write to it${reviewedHead ? " and that nobody has pushed to it meanwhile" : ""}, then run the command again.`, () => git.run("push", "--quiet", reviewedHead ? `--force-with-lease=refs/heads/${DIVISION_EXPORT_BRANCH}:${reviewedHead}` : "--force", "origin", `${revision}:refs/heads/${DIVISION_EXPORT_BRANCH}`));
     let prUrl;
     if (existing) {
-      await attempt(`Pushed ${DIVISION_EXPORT_BRANCH}, but could not update pull request #${existing.number}'s body. Run the export again.`, () => gh.api(gh.repoPath(`/pulls/${existing.number}`), { method: "PATCH", body: { body } }));
+      await attempt(`Pushed ${DIVISION_EXPORT_BRANCH}, but could not update pull request #${existing.number}'s title and body. Run the same command again.`, () => gh.api(gh.repoPath(`/pulls/${existing.number}`), { method: "PATCH", body: { title, body } }));
       prUrl = existing.html_url ?? `pull request #${existing.number}`;
     } else {
       const bodyFile = join(temporary, "body.md");
       writeFileSync(bodyFile, body);
-      prUrl = await attempt(`Pushed ${DIVISION_EXPORT_BRANCH}, but could not open its pull request. Run the export again.`, async () => (await gh.run([
-        "pr", "create", "--repo", gh.repo, "--base", defaultBranch, "--head", DIVISION_EXPORT_BRANCH, "--title", `Import: Division evidence for ${sourceId} at ${read.commit.slice(0, 7)}`, "--body-file", bodyFile,
+      prUrl = await attempt(`Pushed ${DIVISION_EXPORT_BRANCH}, but could not open its pull request. Run the same command again, which opens it.`, async () => (await gh.run([
+        "pr", "create", "--repo", gh.repo, "--base", defaultBranch, "--head", DIVISION_EXPORT_BRANCH, "--title", title, "--body-file", bodyFile,
       ])).trim());
     }
     return createStageReport({
       stage: DIVISION_STAGE, outcome: "succeeded",
-      summary: [existing ? `Updated Export pull request #${existing.number} with ${what}` : `Published ${what}`, ...(decision ? [decision, ...(change.kind === "correct" ? [CORRECTION_HINT] : [])] : []), ...(warnings.length ? ["Warnings:", ...warnings] : [])].join(" "),
+      summary: [existing ? `Updated Export pull request #${existing.number} with ${what}` : `Published ${what}`, ...(decision ? [decision, ...(change.kind === "correct" ? [CORRECTION_HINT] : [])] : []), ...(reported.length ? ["Warnings:", ...reported] : [])].join(" "),
       outputs: [prUrl, DIVISION_EXPORT_BRANCH, ...(publishing.has(REPOSITORY_MANIFEST_PATH) ? [`${EXTRACT_FOLDER}/`] : []), ...(publishing.has(NODE_INDEX_PATH) ? [NODE_INDEX_PATH] : [])],
       nextAction: "Review the pull request: read its Warnings section, check that the division line names the commit and source you meant, and that the group's readers may read this evidence. Then approve it",
       role: "owner team",

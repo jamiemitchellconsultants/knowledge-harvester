@@ -1,6 +1,7 @@
 // Bootstrap preflight: reads only, and refuses an unready repository before anything changes (B33, B34, B36).
 import { ConfigError, isDivisionDerived, missingDivisionPreconditions, missingRepositoryPreconditions, parseGroupConfig, sourcesOf } from "../../tooling/scripts/import/lib/group-config.mjs";
 import { exportSourceProblem } from "./install.mjs";
+import { readProtection } from "./protection.mjs";
 import { createStageReport } from "../../tooling/scripts/import/lib/stage-report.mjs";
 
 /** The Actions secrets the export needs, by auth mode. */
@@ -18,12 +19,12 @@ export function requiredSecrets(config) {
 
 /**
  * Checks that a repository is ready to bootstrap, changing nothing (B33, B34, B36).
- * Problems: missing signOffReference, source choice or repository settings; any branch in the repository; missing secret names.
+ * Problems: missing signOffReference, source choice or repository settings; any branch in the repository; branch protection that GitHub refuses to show, as it does for a private repository on the Free plan, because settings could not apply it; missing secret names.
  * Warning: fewer than two owner team members.
- * @param {{gh: import("../../tooling/scripts/import/lib/gh.mjs").Gh, inputs: import("./inputs.mjs").BootstrapInputs}} options The gh wrapper for the group repository and the inputs.
+ * @param {{gh: import("../../tooling/scripts/import/lib/gh.mjs").Gh, inputs: import("./inputs.mjs").BootstrapInputs, defaultBranch?: string}} options The gh wrapper for the group repository, the inputs and the branch that settings will protect (default "main").
  * @returns {Promise<{ok: boolean, problems: string[], warnings: string[], report: import("../../tooling/scripts/import/lib/stage-report.mjs").StageReport}>} ok is true when there are no problems.
  */
-export async function preflight({ gh, inputs }) {
+export async function preflight({ gh, inputs, defaultBranch = "main" }) {
   const problems = [];
   const warnings = [];
 
@@ -58,6 +59,9 @@ export async function preflight({ gh, inputs }) {
     const names = branches.map((branch) => branch.name).join(", ");
     problems.push(`The repository ${gh.repo} is not empty (branches: ${names}). Bootstrap only prepares an empty repository; run upgrade for one already bootstrapped.`);
   }
+
+  const { refusal, remedy } = await readProtection(gh, defaultBranch);
+  if (refusal) problems.push(`Branch protection for ${defaultBranch} cannot be read, so settings could not apply it. GitHub says: ${refusal}. ${remedy}`);
 
   const [org, slug] = String(inputs.ownerTeam).split("/");
   const members = await gh.api(`orgs/${org}/teams/${slug}/members`, { paginate: true });

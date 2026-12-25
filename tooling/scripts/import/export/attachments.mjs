@@ -30,7 +30,7 @@ export function planAttachments(attachments, maxBytes) {
 }
 
 /**
- * Copies a page's attachments within the cap and records the rest.
+ * Copies a page's attachments within the cap and records the rest. Two attachments whose safe names are the same, whatever the case, get separate files.
  * If any copy fails, the page's attachment folder is removed and failedReason is set (B58).
  * @param {{cwd: string, site: string, spaceKey: string, pageId: string, attachments: object[], maxBytes: number, client: import("./confluence-client.mjs").ConfluenceClient}} options Repository root, Confluence site, page and client.
  * @returns {Promise<{entries: AttachmentEntry[], failedReason: string|null}>} Entries sorted by filename. failedReason is "attachment <filename> could not be copied: <error>" for the first failure, or null.
@@ -46,13 +46,14 @@ export async function copyAttachments({ cwd, site, spaceKey, pageId, attachments
   let failedReason = null;
   let failedName = null;
   const copied = [];
+  const taken = new Set();
   for (const a of copy) {
     const entry = { filename: a.title, bytes: Number(a.fileSize) };
     if (failedReason) {
       copied.push({ ...entry, outcome: "failed", reason: `not copied because attachment ${failedName} could not be copied` });
       continue;
     }
-    const path = attachmentPath(spaceKey, pageId, a.title);
+    const path = attachmentPath(spaceKey, pageId, a.title, taken);
     try {
       const bytes = await client.download(a.downloadLink);
       mkdirSync(dirname(join(cwd, path)), { recursive: true });

@@ -10,14 +10,15 @@ import { createGit } from "./import/lib/git.mjs";
 import { ConfigError, divisionWarnings, loadGroupConfig, missingDivisionPreconditions } from "./import/lib/group-config.mjs";
 import { isProgram } from "./import/lib/is-program.mjs";
 import { createStageReport, formatStageReport } from "./import/lib/stage-report.mjs";
-import { DIVISION_STAGE, DivisionError, preconditionReport, refusalReport } from "./import/division/report.mjs";
+import { DIVISION_STAGE, DivisionError, preconditionReport, refusalReport, stoppedReport } from "./import/division/report.mjs";
 import { compareVisibility, readersDecision } from "./import/division/visibility.mjs";
 import { exportDivision, VISIBILITY_SKIPPED } from "./import/division/publish.mjs";
 import { localDivisionAddress } from "./import/division/reader.mjs";
 import { displayField } from "./import/lib/safe-text.mjs";
 
 const COMMANDS = ["preflight", "export", "correct", "confirm", "exclude", "include"];
-const USAGE = "Usage: node scripts/division-export.mjs <command> [options]\nCommands: preflight, export, correct --fact <id> --reason <why>, confirm --fact <id> --record <link>, exclude --path <path> --reason <why>, include --path <path>\n";
+const OPTIONS = ["--repository", "--source-id", "--commit", "--readers-approved", "--replace", "--fact", "--record", "--path", "--reason", "--ask"];
+const USAGE = "Usage: node scripts/division-export.mjs <command> [options]\nCommands: preflight, export, correct --fact <id> [--reason <why>] [--ask <name>], confirm --fact <id> --record <link>, exclude --path <path> [--reason <why>] [--ask <name>], include --path <path>\n";
 
 /** The group repository on GitHub, named by the environment or by the checkout's remote. */
 async function githubFor({ cwd, env }) {
@@ -51,30 +52,57 @@ function movedConfig(config, { repository, sourceId }) {
   return { ...config, divisionEvidence: { ...config.divisionEvidence, ...(repository === null ? {} : { repository }), ...(sourceId === null ? {} : { sourceId }) } };
 }
 
+/**
+ * The options on the command line, each as "--name value" or "--name=value". An option with nothing after it, or with another option after it, has an empty value.
+ * @param {string[]} args What follows the command.
+ * @returns {Map<string, string>} The values by option.
+ * @throws {DivisionError} For an unknown option, or words that belong to none, so that nothing the member wrote is dropped in silence.
+ */
+function readOptions(args) {
+  const parts = (word) => /^(--[a-z-]+)(?:=(.*))?$/su.exec(word ?? "") ?? [];
+  const isOption = (word) => OPTIONS.includes(parts(word)[1]);
+  const options = new Map();
+  for (let index = 0; index < args.length; index += 1) {
+    const [, name, value] = parts(args[index]);
+    if (!name) throw new DivisionError("Some words belong to no option. Put a reason or a name with spaces in quotes. Nothing was read.");
+    if (!OPTIONS.includes(name)) throw new DivisionError(`${name} is not an option of this command. Nothing was read.`);
+    const next = args[index + 1];
+    if (value !== undefined) options.set(name, value);
+    else if (next === undefined || isOption(next)) options.set(name, "");
+    else {
+      options.set(name, next);
+      index += 1;
+    }
+  }
+  return options;
+}
+
 /** The value of an option, or null; a missing value is refused. */
-function optionOf(args, name) {
-  const index = args.indexOf(name);
-  if (index < 0) return null;
-  const value = args[index + 1];
+function optionOf(options, name) {
+  const value = options.get(name);
+  if (value === undefined) return null;
   if (!value || value.startsWith("--")) throw new DivisionError(`${name} needs a value.`);
   return value;
 }
 
-/** The review change a subcommand asks for, or null for export (B60, B61, B62). */
-function changeOf(command, args) {
-  if (command === "correct") return { kind: "correct", factId: optionOf(args, "--fact") ?? "", reason: optionOf(args, "--reason") ?? "" };
-  if (command === "confirm") return { kind: "confirm", factId: optionOf(args, "--fact") ?? "", record: optionOf(args, "--record") ?? "" };
-  if (command === "exclude") return { kind: "exclude", path: optionOf(args, "--path") ?? "", reason: optionOf(args, "--reason") ?? "" };
-  if (command === "include") return { kind: "include", path: optionOf(args, "--path") ?? "" };
+/** What the member wrote after an option that may be left out or blank (B64, B66), or null. */
+const noteOf = (options, name) => options.get(name) ?? null;
+
+/** The review change a subcommand asks for, or null for export (B61, B64, B66). */
+function changeOf(command, options) {
+  if (command === "correct") return { kind: "correct", factId: optionOf(options, "--fact") ?? "", reason: noteOf(options, "--reason"), ask: noteOf(options, "--ask") };
+  if (command === "confirm") return { kind: "confirm", factId: optionOf(options, "--fact") ?? "", record: optionOf(options, "--record") ?? "" };
+  if (command === "exclude") return { kind: "exclude", path: optionOf(options, "--path") ?? "", reason: noteOf(options, "--reason"), ask: noteOf(options, "--ask") };
+  if (command === "include") return { kind: "include", path: optionOf(options, "--path") ?? "" };
   return null;
 }
 
 /**
  * Runs the division export's command line (C24).
- * @param {{argv: string[], cwd: string, env: Record<string, string|undefined>, gh?: object, stdout?: {write(text: string): unknown}}} options Context; gh and stdout are injectable for tests.
- * @returns {Promise<number>} 0 done, 1 refused, 2 could not run.
+ * @param {{argv: string[], cwd: string, env: Record<string, string|undefined>, gh?: object, stdout?: {write(text: string): unknown}, now?: () => Date}} options Context; gh, stdout and now are injectable for tests.
+ * @returns {Promise<number>} 0 done, 1 refused, 2 could not run. Every end but an unknown command prints a stage report (B49).
  */
-export async function main({ argv, cwd, env, gh, stdout }) {
+export async function main({ argv, cwd, env, gh, stdout, now }) {
   stdout ??= process.stdout;
   const [command, ...args] = argv;
   if (!COMMANDS.includes(command)) {
@@ -90,7 +118,8 @@ export async function main({ argv, cwd, env, gh, stdout }) {
     return result.outcome === "succeeded" ? 0 : 1;
   };
   try {
-    const config = movedConfig(loadGroupConfig(cwd), { repository: optionOf(args, "--repository"), sourceId: optionOf(args, "--source-id") });
+    const options = readOptions(args);
+    const config = movedConfig(loadGroupConfig(cwd), { repository: optionOf(options, "--repository"), sourceId: optionOf(options, "--source-id") });
     const missing = missingDivisionPreconditions(config);
     if (missing.length) return report(preconditionReport(missing));
     if (config.localMode) {
@@ -104,8 +133,8 @@ export async function main({ argv, cwd, env, gh, stdout }) {
           nextAction: "Run node scripts/division-export.mjs export, optionally with --commit <branch, tag or commit>", role: "owner team",
         }));
       }
-      const change = changeOf(command, args);
-      return report(await exportDivision({ cwd, env, gh: null, config, visibility: null, change, local: true, ref: optionOf(args, "--commit"), readersApproved: null, replace: null }));
+      const change = changeOf(command, options);
+      return report(await exportDivision({ cwd, env, gh: null, config, visibility: null, change, now, local: true, ref: optionOf(options, "--commit"), readersApproved: null, replace: null }));
     }
     // Only preflight reads the checkout's own record; an export reads the default branch's, or the open pull request's.
     const approval = command === "preflight" ? loadReview(cwd).readersApproval : null;
@@ -114,16 +143,17 @@ export async function main({ argv, cwd, env, gh, stdout }) {
     if (visibility.refused) return report(refusalReport(visibility.refused));
     const readers = readersDecision({ ...visibility, divisionName: config.divisionEvidence.repository, source: null, approval });
     if (command === "preflight") return report(preflightReport({ config, visibility, readers }));
-    const change = changeOf(command, args);
+    const change = changeOf(command, options);
     return report(await exportDivision({
-      cwd, env, gh, config, visibility, change,
-      ref: optionOf(args, "--commit"),
-      readersApproved: optionOf(args, "--readers-approved"), replace: optionOf(args, "--replace"),
+      cwd, env, gh, config, visibility, change, now,
+      ref: optionOf(options, "--commit"),
+      readersApproved: optionOf(options, "--readers-approved"), replace: optionOf(options, "--replace"),
     }));
   } catch (error) {
     if (error instanceof ConfigError) return report(preconditionReport(error.problems.map((problem) => (scanText(problem).length ? "Unsafe configuration value." : problem))));
     if (error instanceof ReviewError) return report(refusalReport(`The review record cannot be read, so nothing was read from the division: ${error.problems.join("; ")}.`));
-    stdout.write(`division-export: ${error instanceof DivisionError ? error.message : "Could not complete the command."}\n`);
+    // Any other stop still ends in a stage report (B49). A DivisionError's message is the command's own words, so it is safe to print.
+    stdout.write(formatStageReport(stoppedReport(error instanceof DivisionError ? error.message : null)));
     return 2;
   }
 }

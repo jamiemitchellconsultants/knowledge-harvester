@@ -48,15 +48,14 @@ function copyEntry(entry) {
 }
 
 /**
- * Builds the manifest. Entries with no placeholders or attachments get empty arrays.
- * @param {{rules: string[], entries: ManifestEntry[], exportedAt: string}} input The resolved rules, one entry per selected item, and the timestamp.
- * @returns {ExportManifestData} The manifest.
+ * Counts the totals from the entries themselves (B2). An entry without a placeholders, attachments or comments list counts as having none.
+ * @param {ManifestEntry[]} items The manifest's entries.
+ * @returns {ExportManifestData["totals"]} The totals.
  */
-export function buildManifest({ rules, entries, exportedAt }) {
-  const items = entries.map(copyEntry).sort(byNumericId);
+export function countTotals(items) {
   const count = (predicate) => items.filter(predicate).length;
-  const attachments = items.flatMap((item) => item.attachments);
-  const totals = {
+  const attachments = items.flatMap((item) => item.attachments ?? []);
+  return {
     selected: items.length,
     exported: count((i) => i.outcome === "exported"),
     failed: count((i) => i.outcome === "failed"),
@@ -67,9 +66,18 @@ export function buildManifest({ rules, entries, exportedAt }) {
     comments: items.reduce((sum, i) => sum + (i.comments?.length ?? 0), 0),
     attachmentsCopied: attachments.filter((a) => a.outcome === "copied").length,
     attachmentsSkipped: attachments.filter((a) => a.outcome === "attachment-skipped").length,
-    placeholders: items.reduce((sum, i) => sum + i.placeholders.length, 0),
+    placeholders: items.reduce((sum, i) => sum + (i.placeholders?.length ?? 0), 0),
   };
-  return { schemaVersion: 1, exportedAt, selection: { rules: [...rules], itemCount: items.length }, totals, items };
+}
+
+/**
+ * Builds the manifest. Entries with no placeholders or attachments get empty arrays.
+ * @param {{rules: string[], entries: ManifestEntry[], exportedAt: string}} input The resolved rules, one entry per selected item, and the timestamp.
+ * @returns {ExportManifestData} The manifest.
+ */
+export function buildManifest({ rules, entries, exportedAt }) {
+  const items = entries.map(copyEntry).sort(byNumericId);
+  return { schemaVersion: 1, exportedAt, selection: { rules: [...rules], itemCount: items.length }, totals: countTotals(items), items };
 }
 
 /**
@@ -78,7 +86,8 @@ export function buildManifest({ rules, entries, exportedAt }) {
  * - failed, excluded and unsupported entries carry a reason;
  * - exported entries have a path;
  * - ids are unique;
- * - the outcome totals add up to selected, and selected equals selection.itemCount.
+ * - the outcome totals add up to selected, and selected equals selection.itemCount;
+ * - every total is the number that countTotals gives for the entries, so that no check rests on a number the manifest only declares.
  * @param {ExportManifestData} manifest The manifest.
  * @returns {string[]} Problems; empty when valid.
  */
@@ -97,6 +106,14 @@ export function validateManifest(manifest) {
   if (sum !== t.selected) problems.push(`outcome totals add up to ${sum}, not selected ${t.selected}`);
   if (t.selected !== manifest.selection?.itemCount) problems.push(`selected ${t.selected} does not equal the selection's itemCount ${manifest.selection?.itemCount}`);
   if (t.selected !== (manifest.items ?? []).length) problems.push(`selected ${t.selected} does not equal the ${(manifest.items ?? []).length} items listed`);
+  const declared = (value) => (value === undefined ? "missing" : JSON.stringify(value));
+  for (const [key, counted] of Object.entries(countTotals(manifest.items ?? []))) {
+    // The three checks above already name a wrong selected.
+    if (key === "selected") continue;
+    for (const [name, given, real] of typeof counted === "object" ? Object.keys(counted).map((part) => [`${key}.${part}`, t[key]?.[part], counted[part]]) : [[key, t[key], counted]]) {
+      if (given !== real) problems.push(`totals.${name} is ${declared(given)}, but the items give ${real}`);
+    }
+  }
   return problems;
 }
 

@@ -6,10 +6,11 @@ Bootstrap maintains this file, and an upgrade of the import tooling replaces it,
 
 ## Exported Confluence pages
 
-- Each exported page is a Markdown file at `content/<space key>/<page id>-<slug>.md`, where the slug is made from the page title. Blog posts are under `content/<space key>/blog/`. Footer comments, when the export was set to include them and the page has any, are in a file beside it whose name ends in `.comments.md`, and `totals.comments` in the manifest counts them. Inline comments are not exported. Copied attachments are under `content/<space key>/attachments/<page id>/`.
+- Each exported page is a Markdown file at `content/<space key>/<page id>-<slug>.md`, where the slug is made from the page title. Blog posts are under `content/<space key>/blog/`. Footer comments, when the export was set to include them and the page has any, are in a file beside it whose name ends in `.comments.md`, and `totals.comments` in the manifest counts them. Inline comments are not exported. Copied attachments are under `content/<space key>/attachments/<page id>/`. A file's name there can differ from the attachment's name in Confluence, because characters that a Windows checkout cannot hold become `_` and two names that would be the same file are told apart with `-2`, `-3` and so on; the manifest gives each attachment's `path`.
 - `content/manifest.json` is the record of what was exported. It has one entry for every item that was selected, with its outcome (`exported`, `failed`, `excluded` or `unsupported`), the reason for any outcome other than `exported`, and the path of each exported file. Its `totals` count each outcome.
 - The front matter at the top of a page file records the original page: `confluencePageId`, `title`, `space`, `version` (the version that was exported), `url` (the page's address in Confluence), `ancestors` (the ids of the pages above it, top first), `lastModifiedAt` (when that version was last changed; left out when unknown), `exportedAt` (when the export that last changed this file ran) and `sourceHash` (a hash of the page's Confluence storage format as exported, not of this file).
 - To cite a page, give its `url` and `version`.
+- A backslash before a character such as `*`, `_`, `<`, `[` or a `#` at the start of a line is not part of the page's text. The export puts it there so that Markdown shows the character as it was typed in Confluence. Text inside a code block or a code span has none.
 
 ## Content exported from a source repository
 

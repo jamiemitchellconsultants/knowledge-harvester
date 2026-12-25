@@ -30,6 +30,6 @@ export function checkJoin({ membershipText, config, ttlPath, ttlText, kitNamespa
     problems.push(`${ttlPath} is missing at the head commit.`);
     return problems;
   }
-  problems.push(...checkDeclaredNamespace({ ttlText, namespace: config.namespace, kitNamespace, parseTurtle }));
+  problems.push(...checkDeclaredNamespace({ ttlText, namespace: config.namespace, kitNamespace, parseTurtle, ttlPath }));
   return problems;
 }

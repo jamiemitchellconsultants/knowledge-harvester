@@ -7,9 +7,10 @@ import { mapLimit } from "../lib/concurrency.mjs";
 import { canonicalJson } from "../lib/canonical-json.mjs";
 import { EXTRACT_FOLDER, clearConfluenceContent } from "../lib/repository-manifest.mjs";
 import { createStageReport } from "../lib/stage-report.mjs";
+import { markdownText } from "../lib/safe-text.mjs";
 import { classifyItem, resolveSelection, SelectionGapError } from "./selection.mjs";
 import { convertStorage, findPlaceholders } from "./storage-to-markdown.mjs";
-import { blogPostPath, commentsPath, pagePath, renderPage, safeFilename, sourceHash } from "./page-writer.mjs";
+import { blogPostPath, commentsPath, pagePath, renderPage, sourceHash } from "./page-writer.mjs";
 import { parseFrontMatter, renderFrontMatter } from "../lib/front-matter.mjs";
 import { copyAttachments } from "./attachments.mjs";
 import { buildManifest, MANIFEST_PATH, validateManifest } from "./manifest.mjs";
@@ -70,15 +71,15 @@ const linkSegment = (segment) => encodeURIComponent(segment).replace(/[()]/g, (c
  * 4. Index the pages that succeeded by id and by space key and title.
  * 5. Pass two: convert and write each successful page, resolving links:
  *    - a page target, or a "<site>/wiki/spaces/<key>/pages/<id>" URL, that is in the index becomes a relative path from the page's folder;
- *    - any other page target becomes "<site>/wiki/display/<spaceKey>/<encodeURIComponent(title)>";
+ *    - any other page target becomes "<site>/wiki/display/<spaceKey>/<title>", with the space key and the title encoded, brackets included;
  *    - any other URL is kept unchanged (B15, B59);
- *    - a copied attachment becomes "attachments/<pageId>/<safe name>" and any other attachment its Confluence download URL.
+ *    - a copied attachment becomes "attachments/<pageId>/<the file name it was copied to>" and any other attachment its Confluence download URL.
  *    When it has footer comments, write them beside it as <path without .md>.comments.md: front matter confluencePageId and commentCount, then one "## Comment <id>" section per comment,
  *    sorted by numeric id (by string when an id is not numeric). The entry gains comments [{id, path}], and their placeholders are listed with a "file" field (B9).
  * 6. Write the manifest and validate it.
- * 7. Verify the freeze over the exported pages.
+ * 7. Verify the freeze over the exported pages; a page that changed, or that cannot be read again, fails the run.
  * @param {{cwd: string, config: import("../lib/group-config.mjs").GroupConfig, client: import("./confluence-client.mjs").ConfluenceClient, now?: () => Date}} options Repository root, config, client and clock.
- * @returns {Promise<{status: "completed"|"failed", manifest: import("./manifest.mjs").ExportManifestData|null, report: import("../lib/stage-report.mjs").StageReport}>} failed on a selection gap, a manifest validation problem or a changed version (B6, B46).
+ * @returns {Promise<{status: "completed"|"failed", manifest: import("./manifest.mjs").ExportManifestData|null, report: import("../lib/stage-report.mjs").StageReport}>} failed on a selection gap, a manifest validation problem, or a page that changed or could not be read again (B6, B46).
  */
 export async function runExport({ cwd, config, client, now = () => new Date() }) {
   const { confluence } = config;
@@ -159,7 +160,7 @@ export async function runExport({ cwd, config, client, now = () => new Date() })
         if (target.kind === "page") {
           const spaceKey = target.spaceKey ?? page.spaceKey;
           const found = byTitle.get(`${spaceKey}\u0000${target.title}`);
-          return found ? relativeTo(found) : `${site}/wiki/display/${spaceKey}/${encodeURIComponent(target.title)}`;
+          return found ? relativeTo(found) : `${site}/wiki/display/${linkSegment(spaceKey)}/${linkSegment(target.title)}`;
         }
         const match = pageUrl.exec(target.href);
         const found = match ? byId.get(match[2]) : null;
@@ -167,7 +168,7 @@ export async function runExport({ cwd, config, client, now = () => new Date() })
       },
       resolveAttachment(filename) {
         const attachment = page.attachments.find((a) => a.filename === filename);
-        if (attachment?.outcome === "copied") return `attachments/${page.id}/${linkSegment(safeFilename(filename))}`;
+        if (attachment?.outcome === "copied") return `attachments/${page.id}/${linkSegment(posix.basename(attachment.path))}`;
         if (attachment?.url) return attachment.url;
         return `${site}/wiki/download/attachments/${page.id}/${linkSegment(filename)}`;
       },
@@ -231,18 +232,26 @@ export async function runExport({ cwd, config, client, now = () => new Date() })
 
   // 7. Verify the freeze (B6).
   const exported = manifest.items.filter((item) => item.outcome === "exported");
-  const changed = await verifyFreeze(client, exported.map((item) => ({ id: item.id, title: item.title, version: item.version, type: item.type })));
+  // The titles go into the stage report, which GitHub renders, so they are passed as text that Markdown does not act on.
+  const changed = await verifyFreeze(client, exported.map((item) => ({ id: item.id, title: markdownText(item.title), version: item.version, type: item.type })));
   if (changed.length) {
+    const unread = changed.filter((c) => c.unreadable), moved = changed.filter((c) => !c.unreadable);
+    const what = [
+      ...(moved.length ? [`${plural(moved.length, "page")} changed during the export`] : []),
+      ...(unread.length ? [`${plural(unread.length, "page")} could not be read again`] : []),
+    ].join(" and ");
     return {
       status: "failed",
       manifest,
       report: createStageReport({
         stage: "Export",
         outcome: "failed",
-        summary: `${plural(changed.length, "page")} changed during the export, so the pages were not frozen; nothing will be published.`,
+        summary: `${what}, so ${unread.length ? "the freeze was not verified" : "the pages were not frozen"}; nothing will be published.`,
         outputs: [MANIFEST_PATH],
-        affected: changed.map((c) => `${c.id} ${c.title}: version ${c.exportedVersion} → ${c.currentVersion}`),
-        nextAction: "Ask the space admins to stop edits to the selected pages, then dispatch the export again",
+        affected: changed.map((c) => (c.unreadable ? `${c.id} ${c.title}: could not be read again: ${c.unreadable}` : `${c.id} ${c.title}: version ${c.exportedVersion} → ${c.currentVersion}`)),
+        nextAction: unread.length
+          ? "Check that the pages named still exist and that the service account can read them, ask the space admins to stop edits to the selected pages, then dispatch the export again"
+          : "Ask the space admins to stop edits to the selected pages, then dispatch the export again",
         role: "owner team",
       }),
     };
@@ -258,7 +267,7 @@ export async function runExport({ cwd, config, client, now = () => new Date() })
       outcome: "succeeded",
       summary: `Exported ${totals.exported} of ${totals.selected} selected items (${totals.failed} failed, ${totals.excluded} excluded, ${totals.unsupported} unsupported).`,
       outputs: [MANIFEST_PATH],
-      affected: failedItems.map((item) => `${item.id} ${item.title}: ${item.reason}`),
+      affected: failedItems.map((item) => `${item.id} ${markdownText(String(item.title))}: ${markdownText(String(item.reason))}`),
       nextAction: failedItems.length
         ? "Fix the failed items and dispatch the export again"
         : "Publish the result to import/export (the workflow does this) and open the Export pull request",

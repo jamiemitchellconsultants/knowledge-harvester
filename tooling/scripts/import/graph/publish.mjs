@@ -74,12 +74,13 @@ function claimLines(accepted, extract) {
 }
 
 /**
- * The Graph pull request body: the phase marker, the closing line, the approval scope, the Export revision, the list the relationships were checked against, the accepted claims with the source lines of each fact they rest on (B23), the held claims with their reasons (B56), the claims that went and those that still wait for review when there are any (B36), and the AI-Fingerprint footer. GRAPH_FACTS_NOTE follows the approval scope when a claim rests on a fact. When GitHub would refuse the body for its length, the sources go, then the last claims; the decisions file holds them all.
+ * The Graph pull request body: the phase marker, the closing line, the approval scope, the Export revision, the list the relationships were checked against, the accepted claims with the source lines of each fact they rest on (B23), the held claims with their reasons, each statement and reason as a code span (B56), the claims that went and those that still wait for review when there are any (B36), and the AI-Fingerprint footer. GRAPH_FACTS_NOTE follows the approval scope when a claim rests on a fact. When GitHub would refuse the body for its length, the sources go, then the last claims; the decisions file holds them all.
  * @param {{phaseIssue: number|null, exportRevision: string, masterList: import("../lib/master-list.mjs").MasterListSource, accepted: import("./claims.mjs").GraphClaimData[], held: ReturnType<typeof heldClaims>, fingerprint?: string, removed?: {name: string, reason: string}[], waiting?: import("../lib/evidence-carrier.mjs").ReturnedItem[], extract?: import("../lib/extract-store.mjs").ExtractData|null}} input Context; removed and waiting default to none, and so does extract, the approved repository export.
  * @returns {string} Markdown.
  */
 export function renderGraphPrBody({ phaseIssue, exportRevision, masterList, accepted, held, fingerprint, removed = [], waiting = [], extract = null }) {
-  const heldLines = held.map((claim) => `- **${claim.claim}** ${claim.subject} ${claim.relationship} ${claim.object}: ${claim.reason}`);
+  // A held claim's relationship is on no list, and a deferred conflict's reason is the owner team's words.
+  const heldLines = held.map((claim) => `- **${claim.claim}** ${codeSpan(claimStatement(claim))}: ${codeSpan(claim.reason)}`);
   const onFacts = accepted.some(({ citations }) => (citations ?? []).some(({ fact }) => fact));
   const bodyOf = (claims) => `${[
     phaseMarker("Graph"),
@@ -130,6 +131,7 @@ async function roundProblem({ git, gh }) {
  * 4. Commit the source: "import(graph): accepted claims (source)".
  * 5. Run `node scripts/render-source-graph.mjs`, stage, run `node scripts/render-source-graph.mjs --check --staged`, and commit the view: "import(graph): generated source graph view".
  *    A later round renders from the commit of step 4: the one that the earlier view was made from may be gone after a squash merge.
+ *    When either run fails, the commit of step 4 is taken back if this run made it, so that the report's "nothing was committed" is true; when it cannot be taken back, or an earlier run made it, the report says that the claims are committed on import/graph.
  * 6. Push, replacing what an earlier round left on the remote branch, and open the pull request.
  * @param {{cwd: string, git: import("../lib/git.mjs").Git, gh: import("../lib/gh.mjs").Gh, exec?: import("../lib/exec.mjs").Exec, config: import("../lib/group-config.mjs").GroupConfig, tooling: import("../lib/tooling-manifest.mjs").ToolingManifest|null, progress: object, defaultBranch: string, repoUrl: string, loadMasterList?: Function, loadDivisionNamespace?: Function, writeFiles?: (lists: {masterList: object, divisionNamespace: string}) => Promise<string[]>, fingerprint?: (input: {cwd: string, base: string, head: string}) => Promise<string>}} input Context. exec runs the kit scripts. The last four are injectable for tests: writeFiles defaults to writing the graph, the decisions and the progress and returns the paths to stage, and fingerprint defaults to prFingerprint from lib/fingerprint.mjs.
  * @returns {Promise<{published: boolean, prUrl?: string, report: import("../lib/stage-report.mjs").StageReport}>} The result.
@@ -197,24 +199,31 @@ export async function publishGraph({
   }
   const mergeBase = await git.run("merge-base", "HEAD", base);
 
-  const kitStep = async (args) => {
+  // A step that fails after this run made the source commit takes that commit back, so that "nothing was committed" stays true and the next run starts as this one did. When the commit cannot be taken back, or an earlier run made it, the report says that the claims are committed.
+  const kitStep = async (args, failed = "The kit's check failed", sourceCommit = "none") => {
     const result = await exec("node", args, { cwd });
-    return result.code === 0 ? null : report({
+    if (result.code === 0) return null;
+    const command = `node ${args.join(" ")}`;
+    const stays = sourceCommit === "earlier" || (sourceCommit === "this run" && !(await git.run("reset", "--quiet", "HEAD~1").then(() => true, () => false)));
+    return report({
       outcome: "failed",
-      summary: `The kit's check failed, so nothing was committed: node ${args.join(" ")} exited ${result.code}.`,
-      affected: [`node ${args.join(" ")}`, ...result.stderr.split("\n").map((line) => line.trim()).filter(Boolean)],
-      nextAction: "Correct the claims or the graph with the owner team, then run import-graph publish again",
+      summary: stays
+        ? `${failed}: ${command} exited ${result.code}. The accepted claims are committed on ${GRAPH_BRANCH}, and nothing was pushed.`
+        : `${failed}, so nothing was committed: ${command} exited ${result.code}.`,
+      affected: [command, ...result.stderr.split("\n").map((line) => line.trim()).filter(Boolean)],
+      nextAction: `Correct the claims or the graph with the owner team, then run import-graph publish again${stays ? ` on ${GRAPH_BRANCH}` : ""}`,
       role: "owner team",
     });
   };
   const checkFailed = await kitStep(["scripts/check-source-graph.mjs", "--staged", "--base", mergeBase]);
   if (checkFailed) return { published: false, report: checkFailed };
   if (!committed) await git.run("commit", "-m", SOURCE_COMMIT);
+  const sourceCommit = committed ? "earlier" : "this run";
 
-  const renderFailed = await kitStep(["scripts/render-source-graph.mjs", ...(laterRound ? ["--source-rev", "HEAD"] : [])]);
+  const renderFailed = await kitStep(["scripts/render-source-graph.mjs", ...(laterRound ? ["--source-rev", "HEAD"] : [])], "The view of the graph could not be rendered", sourceCommit);
   if (renderFailed) return { published: false, report: renderFailed };
   await git.run("add", "-A", "--", graphRoot(cwd));
-  const viewFailed = await kitStep(["scripts/render-source-graph.mjs", "--check", "--staged"]);
+  const viewFailed = await kitStep(["scripts/render-source-graph.mjs", "--check", "--staged"], "The rendered view of the graph failed the kit's check", sourceCommit);
   if (viewFailed) return { published: false, report: viewFailed };
   await git.run("commit", "-m", VIEW_COMMIT);
   // No pull request is open from the branch, so a remote branch left from an earlier round is replaced.
